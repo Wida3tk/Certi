@@ -651,7 +651,7 @@ function adminDirectReserve(token, d) {
   const by = admin_(token);
   d = d || {};
   const c = courseById_(d.courseId);
-  if (!c || c.category !== 'aba') throw new Error('الإصدار المباشر متاح لشهادات تحليل السلوك التطبيقي فقط.');
+  if (!c || ['aba', 'obm'].indexOf(c.category) < 0) throw new Error('الإصدار المباشر متاح لشهادات تحليل السلوك التطبيقي وإدارة السلوك التنظيمي فقط.');
   if (!c.templates.length) throw new Error('لا يوجد قالب لشهادة «' + c.nameAr + '» بعد.');
   const tpl = String(d.template || c.templates[0].dir);
   if (!c.templates.some(t => t.dir === tpl)) throw new Error('القالب المختار لا يخص هذه الشهادة.');

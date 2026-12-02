@@ -465,15 +465,17 @@ function renderDash(d) {
 
 /* ---------- شهادات الإشراف: إصدار مباشر بلا طلب ---------- */
 const SUP_M = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-let ABA = null;
+let ABA = null, PROGS = null; // ABA = شهادات الفئة المختارة (تحليل السلوك أو إدارة السلوك التنظيمي)
+const isProg = k => k === 'aba' || k === 'obm';
 async function supKindChanged() {
-  const aba = (document.querySelector('input[name="supKind"]:checked') || {}).value === 'aba';
+  const kind = (document.querySelector('input[name="supKind"]:checked') || {}).value, aba = isProg(kind);
   $('supAbaBox').classList.toggle('hide', !aba); $('supTitleBox').classList.toggle('hide', aba); $('supCeusBox').classList.toggle('hide', aba);
   $('supStartL').textContent = aba ? 'تاريخ البدء' : 'التاريخ';
   $('supEndL').innerHTML = aba ? 'تاريخ الإتمام' : 'إلى تاريخ <span class="hint">(اختياري، لأكثر من يوم)</span>';
   $('supPrev').innerHTML = '';
-  if (aba && !ABA) {
-    try { ABA = (await api('adminCourses', { token: SESSION.token })).filter(c => c.category === 'aba'); } catch (e) { msg($('supMsg'), e.message, 'err'); return; }
+  if (aba) {
+    if (!PROGS) { try { PROGS = await api('adminCourses', { token: SESSION.token }); } catch (e) { msg($('supMsg'), e.message, 'err'); return; } }
+    ABA = PROGS.filter(c => c.category === kind && c.active);
     $('supProg').innerHTML = ABA.map(c => (c.templates.length ? c.templates : [{ dir: '', label: '' }]).map(t =>
       '<option value="' + esc(c.id) + '|' + esc(t.dir) + '">' + esc(c.nameAr) + (t.label ? ' — ' + esc(t.label) : '') + (t.dir ? '' : ' (لا يوجد قالب بعد)') + '</option>').join('')).join('');
     abaNote();
@@ -489,7 +491,7 @@ document.querySelectorAll('input[name="supKind"]').forEach(r => r.onchange = () 
 $('supProg').onchange = abaNote;
 function supForm() {
   const kind = (document.querySelector('input[name="supKind"]:checked') || {}).value;
-  if (kind === 'aba') {
+  if (isProg(kind)) {
     const [courseId, template] = ($('supProg').value || '').split('|'), start = $('supStart').value, end = $('supEnd').value;
     if (!template) throw new Error('لا يوجد قالب لهذه الشهادة بعد.');
     if (!start || !end) throw new Error('حددي تاريخ البدء وتاريخ الإتمام.');
@@ -526,7 +528,7 @@ $('bSupPrev').onclick = async () => {
   const b = $('bSupPrev'); busy(b, true); clearMsg($('supMsg'));
   try {
     const c = supForm(), p = supPeople();
-    const out = await generateCertificate(c.kind === 'aba' ? c.template : 'sup-' + c.kind, { nameEn: (p.ok[0] || {}).nameEn || 'Recipient Name', title: c.title, held: c.held,
+    const out = await generateCertificate(isProg(c.kind) ? c.template : 'sup-' + c.kind, { nameEn: (p.ok[0] || {}).nameEn || 'Recipient Name', title: c.title, held: c.held,
       course: c.title, start: c.start, end: c.end,
       certNo: 'SLK-0000-000000', verifyUrl: location.origin + '/?v=SLK-0000-000000' });
     $('supPrev').innerHTML = '<p class="hint">معاينة (الرقم ورمز QR الحقيقيان يُضافان عند الإصدار):</p>'; $('supPrev').appendChild(out.canvas);
@@ -547,7 +549,7 @@ $('bSupGo').onclick = async () => {
   for (let i = 0; i < p.ok.length; i++) {
     const cell = $('supR' + i); cell.textContent = 'جارٍ الإصدار...';
     try {
-      const r = await api(c.kind === 'aba' ? 'adminDirectReserve' : 'adminSupReserve', { token: SESSION.token, data: Object.assign({}, c, p.ok[i]) });
+      const r = await api(isProg(c.kind) ? 'adminDirectReserve' : 'adminSupReserve', { token: SESSION.token, data: Object.assign({}, c, p.ok[i]) });
       const out = await generateCertificate(r.template, { nameEn: r.nameEn, title: r.title, held: r.held, course: r.course, start: r.start, end: r.end,
         certNo: r.certNo, verifyUrl: r.verifyUrl });
       await api('adminSupSend', { token: SESSION.token, data: { id: r.id, certNo: r.certNo, pdf: out.pdfBase64 } });

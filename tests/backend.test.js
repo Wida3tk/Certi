@@ -721,6 +721,11 @@ test('إصدار مباشر لشهادات تحليل السلوك (استثنا
   const d = { courseId: 'qba', start: '2025-01-10', end: '2026-11-20', nameEn: 'OMAR ALI', email: 'Q@x.com' };
   assert.strictEqual(env.api('adminDirectReserve', { token: t, data: d }).ok, false, 'trainee blocked');
   assert.match(env.api('adminDirectReserve', { token: ta, data: Object.assign({}, d, { courseId: 'persuasion-influence' }) }).error, /تحليل السلوك/);
+  // إدارة السلوك التنظيمي مسموحة أيضاً
+  const env2 = createEnv({ coursesJson: JSON.stringify([{ id: 'obm-c', nameAr: 'رخصة المستشار', name: 'OBM-C', type: 'long', category: 'obm', active: true, templates: [{ dir: 'obmc-mossab', label: '' }] }]) });
+  env2.ctx.setup(); const tb = adminLogin(env2, ADMIN);
+  const ro = env2.api('adminDirectReserve', { token: tb, data: Object.assign({}, d, { courseId: 'obm-c' }) });
+  assert.strictEqual(ro.ok, true, ro.error); assert.strictEqual(ro.data.template, 'obmc-mossab');
   assert.match(env.api('adminDirectReserve', { token: ta, data: Object.assign({}, d, { courseId: 'qasp-s' }) }).error, /لا يوجد قالب/);
   assert.match(env.api('adminDirectReserve', { token: ta, data: Object.assign({}, d, { end: '2024-01-01' }) }).error, /بعد/);
   env.mails.length = 0;
