@@ -16,7 +16,22 @@ let TYPE = '', SUB = '';
 const typeOf = r => r.sup || /^(SUP|DIR)-/.test(r.id) ? 'direct' : r.type === 'برنامج طويل' ? 'long' : 'short';
 const subOf = r => r.hold ? 'data' : (r.clearance && [CLR.FINANCE, CLR.DUE, CLR.SIGN].indexOf(r.clearance) >= 0) ? 'clr'
   : (Array.isArray(r.templates) && !r.templates.length) ? 'notpl' : 'ready';
-const SUBS = [['', 'الكل'], ['ready', 'جاهزة للمراجعة'], ['clr', 'تنتظر المخالصة'], ['data', 'تنتظر بيانات من المتدرب'], ['notpl', 'بلا قالب بعد'], ['late', '⏰ متأخرة (يوما عمل فأكثر)']];
+const SUBS = [['', 'الكل'], ['ready', 'جاهزة للمراجعة'], ['clr', 'تنتظر المخالصة'], ['data', 'تنتظر بيانات من المتدرب'], ['notpl', 'بلا قالب بعد'], ['late', '⏰ متأخرة (يوما عمل فأكثر)'], ['dup', '🔁 مكررة']];
+/* المكرر: نفس البريد ونفس الدورة في أكثر من طلب غير مرفوض/ملغى */
+const dupKey = r => String(r.email).toLowerCase() + '|' + r.courseId;
+let DUPS = {};
+const isDup = r => [ST.REJECTED, ST.REVOKED].indexOf(r.status) < 0 && r.courseId !== 'supervision' && (DUPS[dupKey(r)] || 0) > 1;
+const PICK = new Set();
+function bulkBar() { $('aBulk').classList.toggle('hide', !PICK.size); $('aBulkN').textContent = 'محدد: ' + PICK.size; }
+$('bBulkClear').onclick = () => { PICK.clear(); renderList(); };
+$('bBulkDel').onclick = () => delReqs([...PICK]);
+async function delReqs(ids) {
+  const rows = ALL.filter(r => ids.indexOf(r.id) >= 0), issued = rows.filter(r => r.status === ST.ISSUED).length;
+  if (!confirm('سيُحذف ' + rows.length + ' طلب نهائياً من القائمة (تُحفظ نسخة في تبويب «المحذوفة» في الشيت)، ولا يُرسل أي إيميل.' +
+    (issued ? '\n\nتنبيه: بينها ' + issued + ' شهادة صادرة، وبعد الحذف تُظهر صفحة التحقق أرقامها «غير موجودة».' : '') + '\n\nمتابعة؟')) return false;
+  try { const m = await api('adminDelete', { token: SESSION.token, ids }); PICK.clear(); await loadAdmin(); alert(m); return true; }
+  catch (e) { alert(e.message); return false; }
+}
 const isLate = r => r.status === ST.PENDING && !r.hold && r.clearance !== CLR.SIGN && (r.waitDays || 0) >= 2;
 document.querySelectorAll('#aType button').forEach(b => b.onclick = () => {
   document.querySelectorAll('#aType button').forEach(x => x.classList.toggle('on', x === b)); TYPE = b.dataset.t; renderList(); });
@@ -67,23 +82,24 @@ function renderList() {
   $('cClr').textContent = nc || ''; $('cClr').classList.toggle('hide', !nc);
   const nn = ALL.filter(r => r.nameChange === NC.PAY).length;
   $('cNc').textContent = nn || ''; $('cNc').classList.toggle('hide', !nn);
+  DUPS = {}; ALL.forEach(r => { if ([ST.REJECTED, ST.REVOKED].indexOf(r.status) < 0) DUPS[dupKey(r)] = (DUPS[dupKey(r)] || 0) + 1; });
   const base = ALL.filter(r => (!FILTER || (FILTER === '__clr' ? needsClr(r) : FILTER === '__nc' ? r.nameChange === NC.PAY : r.status === FILTER)) &&
     (!TYPE || typeOf(r) === TYPE) && (!q || [r.nameEn, r.nameAr, r.email, r.certNo, r.id, r.course].some(x => String(x || '').toLowerCase().includes(q))));
   // الحالات الفرعية تظهر في «بانتظار المراجعة» فقط
   const pend = FILTER === ST.PENDING;
   if (!pend) SUB = '';
   $('aSub').classList.toggle('hide', !pend);
-  if (pend) $('aSub').innerHTML = SUBS.map(([k, t]) => { const n = !k ? base.length : k === 'late' ? base.filter(isLate).length : base.filter(r => subOf(r) === k).length;
+  if (pend) $('aSub').innerHTML = SUBS.map(([k, t]) => { const n = !k ? base.length : k === 'late' ? base.filter(isLate).length : k === 'dup' ? base.filter(isDup).length : base.filter(r => subOf(r) === k).length;
     return (k && !n) ? '' : '<button data-s="' + k + '" class="chip' + (SUB === k ? ' on' : '') + (k === 'late' ? ' late' : '') + '">' + t + ' <b>' + n + '</b></button>'; }).join('');
-  const l = base.filter(r => !SUB || (SUB === 'late' ? isLate(r) : subOf(r) === SUB));
+  const l = base.filter(r => !SUB || (SUB === 'late' ? isLate(r) : SUB === 'dup' ? isDup(r) : subOf(r) === SUB));
   const srt = $('aSort').value;
   l.sort(srt === 'new' ? (a, b) => String(b.lastAction || b.date).localeCompare(String(a.lastAction || a.date)) || String(b.date).localeCompare(String(a.date))
     : srt === 'course' ? (a, b) => String(a.course).localeCompare(String(b.course), 'ar') || String(a.date).localeCompare(String(b.date))
     : srt === 'wait' ? (a, b) => (b.waitDays || 0) - (a.waitDays || 0)
     : (a, b) => String(a.date).localeCompare(String(b.date)));
   $('aList').innerHTML = !l.length ? '<p class="hint">لا توجد طلبات.</p>' :
-    '<table><tr><th>التاريخ</th><th>الاسم</th><th>الدورة</th><th>الحالة</th></tr>' +
-    l.map(r => '<tr class="click" data-id="' + esc(r.id) + '"><td dir="ltr" style="text-align:right">' + esc(r.date) + '</td><td>' +
+    '<table><tr><th class="pickc"><input type="checkbox" id="pickAll" aria-label="تحديد الكل"></th><th>التاريخ</th><th>الاسم</th><th>الدورة</th><th>الحالة</th></tr>' +
+    l.map(r => '<tr class="click" data-id="' + esc(r.id) + '"><td class="pickc"><input type="checkbox" class="pick" value="' + esc(r.id) + '"' + (PICK.has(r.id) ? ' checked' : '') + ' aria-label="تحديد"></td><td dir="ltr" style="text-align:right">' + esc(r.date) + '</td><td>' +
       esc(r.nameAr || '') + '<div dir="ltr" style="text-align:right">' + esc(r.nameEn) + '</div><div class="hint" dir="ltr" style="text-align:right">' + esc(r.email) + '</div></td><td>' + esc(r.course) +
       (r.type ? '<div class="hint">' + esc(r.type) + '</div>' : '') +
       (r.group ? '<div class="hint">🗂️ ضمن طلب مجمّع (' + ALL.filter(x => x.group === r.group).length + ')</div>' : '') + '</td><td>' + pill(r.status) +
@@ -91,8 +107,12 @@ function renderList() {
       (r.nameChange === NC.PAY ? '<div class="hint">✏️ تعديل الاسم: ' + esc(r.nameChange) + '</div>' : '') +
       (r.hold && r.status === ST.PENDING ? '<div class="hint" style="color:var(--warn)">⏸ تنتظر بيانات من المتدرب</div>' : '') +
       (isLate(r) ? '<div class="hint" style="color:var(--err)">⏰ بلا إجراء منذ ' + r.waitDays + ' أيام عمل</div>' : '') +
+      (isDup(r) ? '<div class="hint" style="color:var(--err)">🔁 مكرر (نفس البريد والدورة)</div>' : '') +
       (r.certNo ? '<div class="hint" dir="ltr" style="text-align:right">' + esc(r.certNo) + '</div>' : '') + '</td></tr>').join('') + '</table>';
-  document.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => openReq(tr.dataset.id));
+  document.querySelectorAll('tr.click').forEach(tr => tr.onclick = e => { if (e.target.closest('.pickc')) return; openReq(tr.dataset.id); });
+  document.querySelectorAll('input.pick').forEach(c => c.onchange = () => { c.checked ? PICK.add(c.value) : PICK.delete(c.value); bulkBar(); });
+  if ($('pickAll')) $('pickAll').onchange = e => { l.forEach(r => e.target.checked ? PICK.add(r.id) : PICK.delete(r.id)); renderList(); };
+  bulkBar();
 }
 $('bCloseD').onclick = () => { $('aDetail').classList.add('hide'); $('aTabs').classList.remove('hide');
   if (FILTER === '__dash') { $('aDash').classList.remove('hide'); loadDash(); } else { $('aListCard').classList.remove('hide'); loadAdmin(); } };
@@ -284,9 +304,11 @@ function renderActs() {
   }
   if (s === ST.PENDING) a.push('<button class="danger" id="bRej">رفض</button>');
   if (s === ST.ISSUED) a.push('<button class="danger" id="bRevoke">إلغاء الشهادة</button>');
+  a.push('<button class="ghost" id="bDel" title="للطلبات المكررة والتجريبية — بلا إيميل">🗑 حذف الطلب</button>');
   $('dActs').innerHTML = a.join('');
   if ($('bTest')) $('bTest').onclick = () => approve(true);
   if ($('bOk')) $('bOk').onclick = () => approve(false);
+  if ($('bDel')) $('bDel').onclick = async () => { if (await delReqs([CUR.id])) { $('aDetail').classList.add('hide'); $('aTabs').classList.remove('hide'); $('aListCard').classList.remove('hide'); } };
   if ($('bRej')) $('bRej').onclick = () => { $('dRej').classList.toggle('hide'); $('dReason').focus(); };
   if ($('bRevoke')) $('bRevoke').onclick = async () => {
     const why = prompt('سبب إلغاء الشهادة ' + CUR.certNo + ' (للسجل). بعد الإلغاء تظهر صفحة التحقق «ملغاة»:');

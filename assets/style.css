@@ -221,3 +221,7 @@ footer img { height: 34px; display: block; }
 .chip.on { border-color: var(--blue); background: #EEF2FF; }
 .chip.late b { background: var(--err-bg); color: var(--err); }
 .chip:hover { filter: none; border-color: var(--blue); }
+.pickc { width: 34px; text-align: center; }
+.pickc input { width: 18px; height: 18px; accent-color: var(--blue); cursor: pointer; }
+.bulk { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--err-bg); border-radius: 12px; padding: 8px 12px; margin-bottom: 10px; font-weight: 600; }
+.bulk button { padding: 8px 16px; }

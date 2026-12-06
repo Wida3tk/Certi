@@ -776,4 +776,29 @@ test('بانتظار بيانات + آخر إجراء + التذكير اليو�
   assert.match(env.api('adminRemindNow', { token: ta }).data, /لا توجد/); assert.strictEqual(env.mails.length, 0);
 });
 
+test('حذف الطلبات (مفرد وجماعي): بلا إيميل، نسخة في «المحذوفة»، ملف الشهادة للسلة، والتحقق «غير موجودة»', () => {
+  const env = fresh();
+  const t = login(env, 'del@x.com'), ta = adminLogin(env, ADMIN);
+  const a = env.api('submitRequest', { token: t, data: form() }).data.id;
+  const b = env.api('submitRequest', { token: login(env, 'del2@x.com'), data: form() }).data.id;
+  const c = env.api('submitRequest', { token: login(env, 'del3@x.com'), data: form({ courseIds: ['specialist'] }) }).data.id;
+  const num = env.api('adminReserveNumber', { token: ta, id: b }).data;
+  env.api('adminApprove', { token: ta, data: { id: b, certNo: num.certNo, pdf: PDF, start: '2026-01-01', end: '2026-01-20' } });
+  const fileId = env.sheet('الطلبات').data.find(r => r[0] === b)[env.sheet('الطلبات').data[0].indexOf('ملف الشهادة')];
+  assert.strictEqual(env.api('adminDelete', { token: t, ids: [a] }).ok, false, 'trainee blocked');
+  assert.match(env.api('adminDelete', { token: ta, ids: [] }).error, /اختاري/);
+  env.mails.length = 0;
+  const r = env.api('adminDelete', { token: ta, ids: [a, b] });
+  assert.strictEqual(r.ok, true, r.error); assert.match(r.data, /حُذف 2/);
+  assert.strictEqual(env.mails.length, 0, 'no emails');
+  const left = env.api('adminList', { token: ta }).data.map(x => x.id);
+  assert.deepStrictEqual(Array.from(left), [c]);
+  assert.strictEqual(env.sheet('المحذوفة').data.length, 3, 'header + 2 archived rows');
+  assert.ok(env.files[fileId].trashed, 'certificate pdf trashed');
+  assert.strictEqual(env.api('verify', { certNo: num.certNo }).data.status, 'notfound');
+  assert.match(env.api('adminDelete', { token: ta, ids: [a] }).error, /غير موجودة/);
+  assert.strictEqual(env.api('adminGet', { token: ta, id: c }).data.id, c, 'remaining row intact after row shifts');
+  assert.ok(env.sheet('السجل').data.some(x => x[2] === 'حذف طلبات'));
+});
+
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));

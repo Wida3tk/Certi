@@ -20,6 +20,7 @@ function makeSheet(name) {
     getMaxRows: () => Math.max(1000, data.length),
     setFrozenRows() { return sh; }, setRightToLeft() { return sh; },
     appendRow(row) { data.push(row.slice()); return sh; },
+    deleteRow(r) { data.splice(r - 1, 1); return sh; },
     getDataRange() { return { getValues: () => data.map(r => r.slice()) }; },
     getRange(r, c, nr = 1, nc = 1) {
       const rng = {

@@ -73,7 +73,7 @@ function verifyUrl_(certNo) { return siteUrl_() + '?v=' + encodeURIComponent(cer
 function appUrl_() { return String(setting_('APP_URL')).replace(/\/?$/, '/'); }
 
 /* ===================== الأوراق ===================== */
-const TABS = { REQ: 'الطلبات', SURVEY: 'الرضا', LOG: 'السجل' };
+const TABS = { REQ: 'الطلبات', SURVEY: 'الرضا', LOG: 'السجل', DEL: 'المحذوفة' };
 const LOG_HEADERS = ['التاريخ', 'بواسطة', 'الإجراء', 'رقم الطلب', 'تفاصيل'];
 const REQ_HEADERS = [
   'رقم الطلب', 'تاريخ الطلب', 'الاسم بالإنجليزي', 'الاسم بالعربي', 'البريد', 'البريد في المنصة', 'الجوال', 'المدينة',
@@ -956,6 +956,33 @@ function adminStats(token) {
   };
 }
 
+/* ===================== حذف الطلبات (المكررة والتجريبية) =====================
+ * لا يُرسل أي إيميل. الصف يُنقل كما هو إلى تبويب «المحذوفة» (للرجوع إليه)، وملف الشهادة (إن وُجد) يُنقل لسلة Drive.
+ * شهادة صادرة محذوفة: صفحة التحقق تعرض «غير موجودة». */
+function adminDelete(token, ids) {
+  const by = admin_(token);
+  ids = (Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean);
+  if (!ids.length) throw new Error('اختاري طلباً واحداً على الأقل.');
+  if (ids.length > 200) throw new Error('يمكن حذف 200 طلب كحد أقصى في المرة الواحدة.');
+  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    const all = rows_(TABS.REQ), head = MEMO_.head[TABS.REQ].slice();
+    const hit = all.filter(r => ids.indexOf(String(r['رقم الطلب'])) >= 0);
+    if (!hit.length) throw new Error('الطلبات غير موجودة (ربما حُذفت مسبقاً).');
+    if (!sheet_(TABS.DEL)) { ensureTab_(ss_(), TABS.DEL, head.concat(['حذفه', 'تاريخ الحذف']), []); delete MEMO_.sheets[TABS.DEL]; }
+    hit.forEach(r => {
+      const o = {}; head.forEach(h => o[h] = r[h]); o['حذفه'] = by; o['تاريخ الحذف'] = now_();
+      appendObj_(TABS.DEL, head.concat(['حذفه', 'تاريخ الحذف']), o);
+      if (r['ملف الشهادة']) { try { DriveApp.getFileById(r['ملف الشهادة']).setTrashed(true); } catch (e) { } }
+    });
+    const sh = sheet_(TABS.REQ);
+    hit.map(r => r._row).sort((a, b) => b - a).forEach(row => sh.deleteRow(row)); // من الأسفل حتى لا تتغير أرقام الصفوف
+    dirty_(TABS.REQ);
+    log_(by, 'حذف طلبات', '', hit.length + ': ' + hit.map(r => r['رقم الطلب'] + (r['رقم الشهادة'] ? ' (' + r['رقم الشهادة'] + ')' : '')).join('، ').slice(0, 280));
+    return 'حُذف ' + hit.length + ' طلب، ونُقلت نسخة منها إلى تبويب «المحذوفة» في الشيت.';
+  } finally { lock.releaseLock(); }
+}
+
 /* ===================== بانتظار بيانات من المتدرب (تعليق يدوي) ===================== */
 function adminHold(token, id, d) {
   const by = admin_(token);
@@ -1538,6 +1565,7 @@ const ACTIONS = {
   adminSupSend: b => adminSupSend(b.token, b.data),
   adminDirectReserve: b => adminDirectReserve(b.token, b.data),
   adminHold: b => adminHold(b.token, b.id, b.data),
+  adminDelete: b => adminDelete(b.token, b.ids),
   adminUnhold: b => adminUnhold(b.token, b.id),
   adminRemindNow: b => adminRemindNow(b.token),
   adminCourses: b => (admin_(b.token), courses_()),
