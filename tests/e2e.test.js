@@ -86,17 +86,11 @@ const server = http.createServer((req, res) => {
   await page.click('#bSubmit');
   await page.waitForFunction(() => /وصل طلبك/.test(document.querySelector('#pMsg').textContent));
   assert.match(await page.textContent('#pMsg'), /يومين إلى ثلاثة أيام عمل/);
-  // طلب مكرر
-  await page.click('.cat[data-cat="short"]'); await page.check('#courseList input[value="persuasion-influence"]');
-  await page.fill('#fNameAr', 'سارة أحمد الحربي');
-  await page.fill('#fNameEn', 'Sara Ahmed Al-Harbi');
-  await page.fill('#fPlatformEmail', 'sara.platform@example.com');
-  await page.fill('#fCity', 'الرياض');
-  await page.fill('#fComment', 'مرة ثانية');
-  await page.fill('#fPhone', '0501234567');
-  for (let i = 0; i < 11; i++) await page.click('.rate[data-i="' + i + '"] button[data-n="4"]');
-  await page.click('#bSubmit');
-  await page.waitForFunction(() => /قيد المراجعة/.test(document.querySelector('#pMsg').textContent));
+  // طلب مكرر: الدورة تظهر معطّلة مع حالة الطلب السابق قبل تعبئة النموذج
+  await page.click('.cat[data-cat="short"]');
+  await page.waitForSelector('#courseList .course-item.blocked');
+  assert.match(await page.textContent('#courseList .course-item.blocked'), /فن الإقناع[\s\S]*لديك طلب لها منذ[\s\S]*قيد المراجعة/);
+  assert.strictEqual(await page.locator('#courseList input[value="persuasion-influence"]').count(), 0);
   await page.click('button[data-t="pMine"]');
   await page.screenshot({ path: path.join(OUT, '2-portal-mine-pending.png'), fullPage: true });
 

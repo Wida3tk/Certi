@@ -19,8 +19,14 @@ const subOf = r => r.hold ? 'data' : (r.clearance && [CLR.FINANCE, CLR.DUE, CLR.
 const SUBS = [['', 'الكل'], ['ready', 'جاهزة للمراجعة'], ['clr', 'تنتظر المخالصة'], ['data', 'تنتظر بيانات من المتدرب'], ['notpl', 'بلا قالب بعد'], ['late', '⏰ متأخرة (يوما عمل فأكثر)'], ['dup', '🔁 مكررة']];
 /* المكرر: نفس البريد ونفس الدورة في أكثر من طلب غير مرفوض/ملغى */
 const dupKey = r => String(r.email).toLowerCase() + '|' + r.courseId;
-let DUPS = {};
-const isDup = r => [ST.REJECTED, ST.REVOKED].indexOf(r.status) < 0 && r.courseId !== 'supervision' && (DUPS[dupKey(r)] || 0) > 1;
+// نفس الاسم العربي (بعد تطبيع الحروف) ونفس الدورة ببريد مختلف: «قد يكون مكرراً» — القرار للفريق
+const normAr = s => String(s || '').replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, ' ').trim();
+const nameKey = r => normAr(r.nameAr) + '|' + r.courseId;
+let DUPS = {}, NAMES = {};
+const live = r => [ST.REJECTED, ST.REVOKED].indexOf(r.status) < 0 && r.courseId !== 'supervision';
+const isDupSure = r => live(r) && (DUPS[dupKey(r)] || 0) > 1;
+const isDupMaybe = r => live(r) && !isDupSure(r) && normAr(r.nameAr).length > 4 && (NAMES[nameKey(r)] || new Set()).size > 1;
+const isDup = r => isDupSure(r) || isDupMaybe(r);
 const PICK = new Set();
 function bulkBar() { $('aBulk').classList.toggle('hide', !PICK.size); $('aBulkN').textContent = 'محدد: ' + PICK.size; }
 $('bBulkClear').onclick = () => { PICK.clear(); renderList(); };
@@ -49,7 +55,7 @@ $('bImpPreview').onclick = async () => {
     const p = await api('adminImportPreview', { token: SESSION.token, url: $('impUrl').value.trim(), from: $('impFrom').value });
     $('impOut').innerHTML =
       '<p>التبويب: <b>' + esc(p.tab) + '</b> — الردود من التاريخ: <b>' + p.total + '</b> · جاهزة للاستيراد: <b>' + p.ready + '</b>' +
-      (p.handled ? ' · عليها «الحالة» في الشيت (تُتخطّى): ' + p.handled : '') + (p.already ? ' · سبق استيرادها: ' + p.already : '') + (p.unmatched ? ' · <span style="color:var(--warn)">دورات غير مفعّلة أو غير معروفة: ' + p.unmatched + '</span>' : '') + '</p>' +
+      (p.handled ? ' · عليها «الحالة» في الشيت (تُتخطّى): ' + p.handled : '') + (p.already ? ' · سبق استيرادها: ' + p.already : '') + (p.onSite ? ' · لأصحابها طلب أو شهادة على الموقع (تُتخطّى): ' + p.onSite : '') + (p.unmatched ? ' · <span style="color:var(--warn)">دورات غير مفعّلة أو غير معروفة: ' + p.unmatched + '</span>' : '') + '</p>' +
       '<div class="tablewrap"><table><tr><th>اسم الدورة في الفورم</th><th>الردود</th><th>الحالة في النظام</th></tr>' +
       p.courses.map(c => '<tr><td>' + esc(c.name) + '</td><td>' + c.count + '</td><td>' +
         (c.courseId ? '<span class="pill p-ok">مفعّلة</span>' : c.inactive ? '<span class="pill p-wait">موجودة وغير مفعّلة</span>' : '<span class="pill p-no">غير معروفة</span>') + '</td></tr>').join('') +
@@ -82,7 +88,8 @@ function renderList() {
   $('cClr').textContent = nc || ''; $('cClr').classList.toggle('hide', !nc);
   const nn = ALL.filter(r => r.nameChange === NC.PAY).length;
   $('cNc').textContent = nn || ''; $('cNc').classList.toggle('hide', !nn);
-  DUPS = {}; ALL.forEach(r => { if ([ST.REJECTED, ST.REVOKED].indexOf(r.status) < 0) DUPS[dupKey(r)] = (DUPS[dupKey(r)] || 0) + 1; });
+  DUPS = {}; NAMES = {};
+  ALL.forEach(r => { if (!live(r)) return; DUPS[dupKey(r)] = (DUPS[dupKey(r)] || 0) + 1; (NAMES[nameKey(r)] = NAMES[nameKey(r)] || new Set()).add(String(r.email).toLowerCase()); });
   const base = ALL.filter(r => (!FILTER || (FILTER === '__clr' ? needsClr(r) : FILTER === '__nc' ? r.nameChange === NC.PAY : r.status === FILTER)) &&
     (!TYPE || typeOf(r) === TYPE) && (!q || [r.nameEn, r.nameAr, r.email, r.certNo, r.id, r.course].some(x => String(x || '').toLowerCase().includes(q))));
   // الحالات الفرعية تظهر في «بانتظار المراجعة» فقط
@@ -107,7 +114,8 @@ function renderList() {
       (r.nameChange === NC.PAY ? '<div class="hint">✏️ تعديل الاسم: ' + esc(r.nameChange) + '</div>' : '') +
       (r.hold && r.status === ST.PENDING ? '<div class="hint" style="color:var(--warn)">⏸ تنتظر بيانات من المتدرب</div>' : '') +
       (isLate(r) ? '<div class="hint" style="color:var(--err)">⏰ بلا إجراء منذ ' + r.waitDays + ' أيام عمل</div>' : '') +
-      (isDup(r) ? '<div class="hint" style="color:var(--err)">🔁 مكرر (نفس البريد والدورة)</div>' : '') +
+      (isDupSure(r) ? '<div class="hint" style="color:var(--err)">🔁 مكرر (نفس البريد والدورة)</div>' : '') +
+      (isDupMaybe(r) ? '<div class="hint" style="color:var(--warn)">🔁 قد يكون مكرراً (نفس الاسم والدورة ببريد آخر)</div>' : '') +
       (r.certNo ? '<div class="hint" dir="ltr" style="text-align:right">' + esc(r.certNo) + '</div>' : '') + '</td></tr>').join('') + '</table>';
   document.querySelectorAll('tr.click').forEach(tr => tr.onclick = e => { if (e.target.closest('.pickc')) return; openReq(tr.dataset.id); });
   document.querySelectorAll('input.pick').forEach(c => c.onchange = () => { c.checked ? PICK.add(c.value) : PICK.delete(c.value); bulkBar(); });

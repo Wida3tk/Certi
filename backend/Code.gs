@@ -434,7 +434,8 @@ function getMyData(token) {
     surveyComment: CONFIG.SURVEY_COMMENT,
     issueDays: CONFIG.ISSUE_DAYS, issueDaysPrograms: CONFIG.ISSUE_DAYS_PROGRAMS,
     requests: mine.map(r => ({
-      id: r['رقم الطلب'], course: r['اسم الدورة'], date: String(r['تاريخ الطلب']).slice(0, 10),
+      id: r['رقم الطلب'], course: r['اسم الدورة'], courseId: String(r['معرّف الدورة']), date: String(r['تاريخ الطلب']).slice(0, 10),
+      blockReason: ACTIVE_ST_.indexOf(r['الحالة']) >= 0 ? dupReason_(r) : '',
       status: r['الحالة'], certNo: r['الحالة'] === ST.ISSUED ? r['رقم الشهادة'] : '',
       issued: r['تاريخ الإصدار'],
       note: r['الحالة'] === ST.REJECTED ? r['ملاحظات'] : '',
@@ -455,6 +456,18 @@ function titleName_(s) {
   return clean_(s).toLowerCase().replace(/(^|[\s\-'.])([a-z\u00E0-\u024F])/g, (m, p, c) => p + c.toUpperCase());
 }
 
+/** حالات تمنع طلباً جديداً لنفس الدورة بنفس البريد */
+const ACTIVE_ST_ = ['بانتظار المراجعة', 'صادرة', 'معتمدة بانتظار المخالصة'];
+/** وصف واضح للمتدرب لحالة طلبه السابق (التاريخ + ما ينتظره) */
+function dupReason_(r) {
+  const d = arDate_(String(r['تاريخ الطلب']).slice(0, 10));
+  if (r['الحالة'] === ST.ISSUED) return 'شهادتها صادرة لك مسبقاً، تجدها في «شهاداتي»';
+  if (r['الحالة'] === ST.HELD) return 'شهادتها معتمدة، وتُرسل لك فور توقيعك المخالصة المالية من «شهاداتي»';
+  const c = clrState_(r);
+  const st = r['بانتظار بيانات'] ? 'بانتظار بيانات منك (راجع بريدك)' : c === CLR.SIGN ? 'بانتظار توقيعك للمخالصة المالية من «شهاداتي»'
+    : (c === CLR.FINANCE || c === CLR.DUE) ? 'قيد إجراءات المخالصة المالية' : 'قيد المراجعة، وتُصدر الشهادات خلال ' + CONFIG.ISSUE_DAYS;
+  return 'لديك طلب لها منذ ' + d + '، وهو ' + st;
+}
 /** طلب شهادة لدورة أو أكثر في نموذج واحد. كل دورة = طلب مستقل يُراجَع ويُعتمد أو يُرفض وحده، وتجمعها «رقم المجموعة» */
 const MAX_COURSES_PER_REQUEST = 15;
 function submitRequest(token, d) {
@@ -485,17 +498,16 @@ function submitRequest(token, d) {
 
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
-    const mine = rows_(TABS.REQ).filter(r => cleanEmail_(r['البريد']) === email && [ST.PENDING, ST.ISSUED].indexOf(r['الحالة']) >= 0);
+    const mine = rows_(TABS.REQ).filter(r => cleanEmail_(r['البريد']) === email && ACTIVE_ST_.indexOf(r['الحالة']) >= 0);
     const skipped = [], fresh = [];
     courses.forEach(c => {
       const dup = mine.filter(r => String(r['معرّف الدورة']) === c.id)[0];
-      if (dup) skipped.push({ course: c.nameAr, reason: dup['الحالة'] === ST.ISSUED ? 'صادرة لك مسبقاً، تجدها في «شهاداتي»' : 'لديك طلب لها قيد المراجعة' });
+      if (dup) skipped.push({ course: c.nameAr, reason: dupReason_(dup) });
       else fresh.push(c);
     });
     if (!fresh.length) {
-      if (skipped.length === 1) throw new Error(skipped[0].reason.indexOf('صادرة') === 0
-        ? 'شهادة هذه الدورة صادرة لك مسبقاً، تجدها في «شهاداتي».' : 'لديك طلب لهذه الدورة قيد المراجعة، لا حاجة لتقديم طلب جديد.');
-      throw new Error('كل الدورات المختارة إما صادرة لك أو قيد المراجعة:\n' + skipped.map(x => '• ' + x.course + ': ' + x.reason).join('\n'));
+      if (skipped.length === 1) throw new Error(skipped[0].reason + '. لا حاجة لتقديم طلب جديد، ويمكنك متابعته من «شهاداتي».');
+      throw new Error('كل الدورات المختارة لديك طلب أو شهادة لها:\n' + skipped.map(x => '• ' + x.course + ': ' + x.reason).join('\n'));
     }
     const stamp = Utilities.formatDate(new Date(), tz_(), 'yyMMdd');
     const group = fresh.length > 1 ? 'GRP-' + stamp + '-' + Utilities.getUuid().replace(/-/g, '').slice(0, 5).toUpperCase() : '';
@@ -1119,7 +1131,7 @@ function importKey_(email, courseId, time) { return email + '|' + courseId + '|'
 function adminImportPreview(token, url, fromDate) {
   admin_(token);
   const f = readForm_(url, fromDate);
-  const existing = {};
+  const existing = {}, active = activeKeys_();
   rows_(TABS.REQ).forEach(r => { if (r['مفتاح الاستيراد']) existing[r['مفتاح الاستيراد']] = 1; });
   const names = {};
   f.rows.forEach(x => {
@@ -1129,28 +1141,38 @@ function adminImportPreview(token, url, fromDate) {
   });
   const handled = f.rows.filter(x => x.handled);
   f.rows = f.rows.filter(x => !x.handled);
-  const ready = f.rows.filter(x => x.course && !existing[importKey_(x.email, x.course.id, x.time)]);
+  const onSite = f.rows.filter(x => x.course && !existing[importKey_(x.email, x.course.id, x.time)] && active[x.email + '|' + x.course.id]);
+  const ready = f.rows.filter(x => x.course && !existing[importKey_(x.email, x.course.id, x.time)] && !active[x.email + '|' + x.course.id]);
   return {
-    tab: f.tab, total: f.rows.length + handled.length, handled: handled.length, ready: ready.length,
+    tab: f.tab, total: f.rows.length + handled.length, handled: handled.length, ready: ready.length, onSite: onSite.length,
     already: f.rows.filter(x => x.course && existing[importKey_(x.email, x.course.id, x.time)]).length,
     unmatched: f.rows.filter(x => !x.course).length,
     courses: Object.keys(names).map(k => names[k]).sort((a, b) => b.count - a.count),
     sample: ready.slice(0, 8).map(x => ({ line: x.line, date: Utilities.formatDate(x.time, tz_(), 'yyyy-MM-dd'), email: x.email, nameEn: x.nameEn, course: x.course.nameAr })),
   };
 }
+/** بريد|دورة لكل طلب قائم أو شهادة (لمنع التكرار عند الاستيراد) */
+function activeKeys_() {
+  const o = {};
+  rows_(TABS.REQ).forEach(r => { if (ACTIVE_ST_.indexOf(r['الحالة']) >= 0) o[cleanEmail_(r['البريد']) + '|' + r['معرّف الدورة']] = 1; });
+  return o;
+}
 function adminImport(token, url, fromDate) {
   const by = admin_(token);
   const f = readForm_(url, fromDate);
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
-    const existing = {};
+    const existing = {}, active = activeKeys_();
     rows_(TABS.REQ).forEach(r => { if (r['مفتاح الاستيراد']) existing[r['مفتاح الاستيراد']] = 1; });
-    let n = 0;
+    let n = 0, onSite = 0;
     f.rows.forEach(x => {
       if (!x.course || x.handled) return;
       const key = importKey_(x.email, x.course.id, x.time);
       if (existing[key]) return;
       existing[key] = 1;
+      const ak = x.email + '|' + x.course.id;
+      if (active[ak]) { onSite++; return; } // لديه طلب أو شهادة لنفس الدورة على الموقع
+      active[ak] = 1;
       const id = 'REQ-' + Utilities.formatDate(x.time, tz_(), 'yyMMdd') + '-' + Utilities.getUuid().replace(/-/g, '').slice(0, 5).toUpperCase();
       appendObj_(TABS.REQ, REQ_HEADERS.concat(['مفتاح الاستيراد', 'المصدر']), {
         'رقم الطلب': id, 'تاريخ الطلب': Utilities.formatDate(x.time, tz_(), 'yyyy-MM-dd HH:mm'),
@@ -1169,7 +1191,7 @@ function adminImport(token, url, fromDate) {
       n++;
     });
     if (n) log_(by, 'استيراد من الفورم', '', 'عدد الطلبات: ' + n);
-    return 'عدد الطلبات المستوردة: ' + n + '، وصارت «بانتظار المراجعة».' + (f.rows.filter(x => !x.course).length ? ' بقيت ردود لدورات غير مفعّلة أو غير معروفة؛ تُستورد عند تفعيلها بإعادة الاستيراد.' : '');
+    return 'عدد الطلبات المستوردة: ' + n + '، وصارت «بانتظار المراجعة».' + (onSite ? ' تُخطّي ' + onSite + ' رداً لأن أصحابها لديهم طلب أو شهادة لنفس الدورة على الموقع.' : '') + (f.rows.filter(x => !x.course).length ? ' بقيت ردود لدورات غير مفعّلة أو غير معروفة؛ تُستورد عند تفعيلها بإعادة الاستيراد.' : '');
   } finally { lock.releaseLock(); }
 }
 

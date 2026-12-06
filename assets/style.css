@@ -225,3 +225,6 @@ footer img { height: 34px; display: block; }
 .pickc input { width: 18px; height: 18px; accent-color: var(--blue); cursor: pointer; }
 .bulk { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--err-bg); border-radius: 12px; padding: 8px 12px; margin-bottom: 10px; font-weight: 600; }
 .bulk button { padding: 8px 16px; }
+.course-item.blocked, .prog.blocked { opacity: .75; cursor: not-allowed; background: #F7F8FC; }
+.course-item.blocked span, .prog.blocked span { display: flex; flex-direction: column; }
+.course-item.blocked small, .prog.blocked small { color: var(--warn); font-weight: 500; font-size: 12.5px; line-height: 1.6; }

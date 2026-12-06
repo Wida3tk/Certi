@@ -95,7 +95,11 @@ $('bNcSend').onclick = async () => {
   busy(b, false);
 };
 
+/* الدورات التي لدى المتدرب طلب قائم أو شهادة لها: تظهر معطّلة مع السبب قبل أن يعبّئ النموذج */
+let BLOCK = {};
 function renderMine(list) {
+  BLOCK = {}; list.forEach(r => { if (r.blockReason && r.courseId) BLOCK[r.courseId] = r.blockReason; });
+  if (COURSES.length) renderCourses();
   if (!list.length) { $('mineList').innerHTML = '<p class="hint">لا توجد طلبات بعد.</p>'; return; }
   const clrNote = r => !r.clearance || r.clearance === CLR.SIGNED || r.clearance === CLR.NONE ? '' :
     '<div class="hint">المخالصة المالية: ' + esc(r.clearance === CLR.SIGN ? 'جاهزة لتوقيعك' : r.clearance === CLR.DUE ? 'بانتظار إتمام السداد' : 'قيد الإعداد لدى المالية') + '</div>';
@@ -197,7 +201,8 @@ const PICKED = new Set();
 let CAT = '';
 const catOf = c => c.category || 'short';
 function renderCourses() {
-  const item = c => '<label class="course-item"><input type="checkbox" value="' + esc(c.id) + '"' + (PICKED.has(c.id) ? ' checked' : '') + '><span>' + esc(c.nameAr) + '</span></label>';
+  const item = c => BLOCK[c.id] ? '<label class="course-item blocked"><input type="checkbox" disabled><span>' + esc(c.nameAr) + '<small>' + esc(BLOCK[c.id]) + '</small></span></label>'
+    : '<label class="course-item"><input type="checkbox" value="' + esc(c.id) + '"' + (PICKED.has(c.id) ? ' checked' : '') + '><span>' + esc(c.nameAr) + '</span></label>';
   $('courseList').innerHTML = COURSES.filter(c => catOf(c) === 'short').map(item).join('');
   // المربعات: يظهر التصنيف إن كانت فيه شهادة متاحة، وتحته أسماؤها المختصرة
   document.querySelectorAll('#catPick .cat').forEach(b => {
@@ -216,8 +221,9 @@ function setCat(cat) {
   $('progBox').classList.toggle('hide', !cat || cat === 'short');
   $('formRest').classList.toggle('hide', !cat);
   if (cat && cat !== 'short') {
-    $('progList').innerHTML = COURSES.filter(c => catOf(c) === cat).map(c => '<label class="prog"><input type="radio" name="prog" value="' + esc(c.id) + '"' +
-      (PICKED.has(c.id) ? ' checked' : '') + '><span>' + esc(c.label || c.nameAr) + '</span></label>').join('');
+    $('progList').innerHTML = COURSES.filter(c => catOf(c) === cat).map(c => BLOCK[c.id]
+      ? '<label class="prog blocked"><input type="radio" disabled><span>' + esc(c.label || c.nameAr) + '<small>' + esc(BLOCK[c.id]) + '</small></span></label>'
+      : '<label class="prog"><input type="radio" name="prog" value="' + esc(c.id) + '"' + (PICKED.has(c.id) ? ' checked' : '') + '><span>' + esc(c.label || c.nameAr) + '</span></label>').join('');
   }
   if (cat === 'short') document.querySelectorAll('#courseList input').forEach(i => i.checked = PICKED.has(i.value));
   updatePicked();

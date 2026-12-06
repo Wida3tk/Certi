@@ -390,18 +390,21 @@ test('استيراد ردود Google Form من تاريخ معيّن: معاين
   env.ctx.setup();
   const ta = adminLogin(env, ADMIN);
   const url = 'https://docs.google.com/spreadsheets/d/' + FORM + '/edit#gid=1';
+  // b@ قدّم طلباً على الموقع لنفس الدورة ← يُتخطّى رده في الفورم
+  env.api('submitRequest', { token: login(env, 'b@x.com'), data: form({ courseIds: ['specialist'] }) });
   const p = env.api('adminImportPreview', { token: ta, url, from: '2026-11-22' });
   assert.strictEqual(p.ok, true, p.error);
   assert.strictEqual(p.data.total, 6, 'from date filter'); assert.strictEqual(p.data.handled, 1);
-  assert.strictEqual(p.data.ready, 3, 'alias «فني» matched ABAT'); assert.strictEqual(p.data.unmatched, 2);
+  assert.strictEqual(p.data.ready, 2, 'alias «فني» matched ABAT; b@ skipped'); assert.strictEqual(p.data.onSite, 1); assert.strictEqual(p.data.unmatched, 2);
   assert.ok(p.data.courses.some(c => c.name === 'قديمة' && c.inactive));
-  assert.strictEqual(env.sheet('الطلبات').data.length, 1, 'preview writes nothing');
+  assert.strictEqual(env.sheet('الطلبات').data.length, 2, 'preview writes nothing');
   env.mails.length = 0;
   const r = env.api('adminImport', { token: ta, url, from: '2026-11-22' });
-  assert.strictEqual(r.ok, true, r.error); assert.match(r.data, /المستوردة: 3،/);
+  assert.strictEqual(r.ok, true, r.error); assert.match(r.data, /المستوردة: 2،/); assert.match(r.data, /تُخطّي 1/);
   assert.strictEqual(env.mails.length, 0);
   const l = env.api('adminList', { token: ta }).data;
   assert.strictEqual(l.length, 3); assert.ok(l.every(x => x.status === 'بانتظار المراجعة'));
+  assert.strictEqual(l.filter(x => x.email === 'b@x.com').length, 1, 'no duplicate from form');
   assert.ok(l.some(x => x.email === 'f@x.com' && x.courseId === 'abat' && x.course === 'شهادة أخصائي تحليل السلوك التطبيقي ABAT'));
   assert.ok(l.some(x => x.email === 'a@x.com' && x.date === '2026-11-22' && x.courseId === 'persuasion-influence'));
   // مرة ثانية: لا تكرار
@@ -799,6 +802,27 @@ test('حذف الطلبات (مفرد وجماعي): بلا إيميل، نسخ�
   assert.match(env.api('adminDelete', { token: ta, ids: [a] }).error, /غير موجودة/);
   assert.strictEqual(env.api('adminGet', { token: ta, id: c }).data.id, c, 'remaining row intact after row shifts');
   assert.ok(env.sheet('السجل').data.some(x => x[2] === 'حذف طلبات'));
+});
+
+test('منع التكرار: رسالة واضحة بالتاريخ والحالة، والمعتمدة بانتظار المخالصة تمنع أيضاً، والدورة تظهر معطّلة للمتدرب', () => {
+  const env = createEnv({ coursesJson: JSON.stringify([
+    { id: 'persuasion-influence', nameAr: 'فن الإقناع والتأثير', name: 'Persuasion', type: 'short', active: true },
+    { id: 'qba', nameAr: 'شهادة محلل السلوك (QBA)', name: 'QBA', type: 'long', category: 'aba', clearance: true, active: true, templates: [{ dir: 'qba', label: '' }] }]) });
+  env.ctx.setup();
+  const t = login(env, 'dup@x.com'), ta = adminLogin(env, ADMIN);
+  env.api('submitRequest', { token: t, data: form() });
+  let e = env.api('submitRequest', { token: t, data: form() }).error;
+  assert.match(e, /لديك طلب لها منذ/); assert.match(e, /قيد المراجعة/); assert.match(e, /«شهاداتي»/);
+  const mine = env.api('getMyData', { token: t }).data.requests[0];
+  assert.strictEqual(mine.courseId, 'persuasion-influence'); assert.match(mine.blockReason, /قيد المراجعة/);
+  // QBA: اعتماد قبل المخالصة ← معتمدة بانتظار المخالصة ← طلب جديد ممنوع
+  const id = env.api('submitRequest', { token: t, data: form({ courseIds: ['qba'] }) }).data.id;
+  assert.match(env.api('submitRequest', { token: t, data: form({ courseIds: ['qba'] }) }).error, /المخالصة المالية/);
+  const num = env.api('adminReserveNumber', { token: ta, id }).data;
+  env.api('adminApprove', { token: ta, data: { id, certNo: num.certNo, pdf: PDF, start: '2026-01-01', end: '2026-02-01' } });
+  assert.strictEqual(env.api('adminGet', { token: ta, id }).data.status, 'معتمدة بانتظار المخالصة');
+  e = env.api('submitRequest', { token: t, data: form({ courseIds: ['qba'] }) }).error;
+  assert.ok(e && /معتمدة/.test(e), 'HELD blocks duplicates: ' + e);
 });
 
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));
