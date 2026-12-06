@@ -112,7 +112,7 @@ button.busy::before { content: ''; position: absolute; inset-inline-start: 14px;
 .toolbar input { flex: 1 1 260px; min-width: 0; height: 46px; }
 .toolbar-btns { display: flex; gap: 8px; flex: none; }
 .toolbar-btns button { white-space: nowrap; height: 46px; padding-block: 0; }
-@media (max-width: 560px) { .toolbar-btns { width: 100%; } .toolbar-btns button { flex: 1; } }
+@media (max-width: 560px) { .toolbar-btns { width: 100%; flex-wrap: wrap; } .toolbar-btns button { flex: 1 1 auto; padding-inline: 14px; } }
 .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .sig-pad { width: 100%; max-width: 520px; height: 180px; display: block; background: #fff; border: 2px dashed #C3CBE0; border-radius: 14px; touch-action: none; cursor: crosshair; }
 .clr-doc { border: 1px solid var(--line); border-radius: 14px; padding: 22px; background: #fff; line-height: 1.9; }
@@ -207,3 +207,17 @@ footer img { height: 34px; display: block; }
 .prog input { width: 18px; height: 18px; accent-color: var(--blue); flex: none; }
 .prog:hover { border-color: var(--blue); }
 .prog:has(input:checked) { border-color: var(--blue); background: #EEF2FF; }
+
+/* تصنيف قائمة الطلبات */
+.filters { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin: 4px 0 10px; }
+.seg { display: inline-flex; flex-wrap: wrap; gap: 4px; background: #F1F4FA; border-radius: var(--pill); padding: 4px; }
+.seg button { background: transparent; color: var(--navy); padding: 7px 14px; font-size: 14px; font-weight: 600; }
+.seg button.on { background: #fff; box-shadow: 0 2px 8px rgba(3, 18, 51, .12); }
+.sortl { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 600; color: var(--muted); }
+.sortl select { width: auto; height: 40px; padding-block: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.chip { background: #fff; color: var(--navy); border: 1.5px solid #CDD3E1; padding: 6px 14px; font-size: 14px; font-weight: 600; }
+.chip b { display: inline-block; min-width: 22px; margin-inline-start: 4px; padding: 0 6px; border-radius: 11px; background: #EEF2FF; color: var(--blue); font-size: 12.5px; }
+.chip.on { border-color: var(--blue); background: #EEF2FF; }
+.chip.late b { background: var(--err-bg); color: var(--err); }
+.chip:hover { filter: none; border-color: var(--blue); }

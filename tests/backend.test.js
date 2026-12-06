@@ -742,4 +742,38 @@ test('إصدار مباشر لشهادات تحليل السلوك (استثنا
   assert.strictEqual(mine.length, 1); assert.strictEqual(mine[0].sup, false);
 });
 
+test('بانتظار بيانات + آخر إجراء + التذكير اليومي بالمتأخر (يوما عمل) لمريم وإيمان وروان', () => {
+  const env = fresh();
+  const t = login(env, 'h@x.com'), ta = adminLogin(env, ADMIN);
+  const id = env.api('submitRequest', { token: t, data: form() }).data.id;
+  const id2 = env.api('submitRequest', { token: login(env, 'h2@x.com'), data: form({ courseIds: ['specialist'] }) }).data.id;
+  let g = env.api('adminGet', { token: ta, id }).data;
+  assert.strictEqual(g.hold, ''); assert.strictEqual(g.waitDays, 0);
+  // تعليق مع إشعار المتدرب
+  assert.match(env.api('adminHold', { token: ta, id, data: { note: '' } }).error, /ما الذي/);
+  assert.strictEqual(env.api('adminHold', { token: t, id, data: { note: 'x' } }).ok, false, 'trainee blocked');
+  env.mails.length = 0;
+  assert.strictEqual(env.api('adminHold', { token: ta, id, data: { note: 'صورة الإتمام من المنصة', notify: true } }).ok, true);
+  assert.ok(env.mails.some(m => m.to === 'h@x.com' && /مطلوب لاستكمال/.test(m.subject) && /صورة الإتمام/.test(m.htmlBody)));
+  g = env.api('adminGet', { token: ta, id }).data; assert.strictEqual(g.hold, 'صورة الإتمام من المنصة'); assert.ok(g.lastAction);
+  assert.strictEqual(env.api('getMyData', { token: t }).data.requests[0].hold, 'صورة الإتمام من المنصة');
+  // نجعل الطلبين قديمين (آخر إجراء قبل أسبوعين)
+  const sh = env.sheet('الطلبات'), head = sh.data[0], cA = head.indexOf('آخر إجراء'), cD = head.indexOf('تاريخ الطلب');
+  sh.data.slice(1).forEach(r => { r[cD] = '2026-11-01 09:00'; if (cA >= 0) r[cA] = '2026-11-01 09:00'; });
+  env.mails.length = 0;
+  let res = env.api('adminRemindNow', { token: ta });
+  assert.strictEqual(res.ok, true, res.error); assert.match(res.data, /1 طلب/, 'held request excluded, the other included');
+  const m = env.mails.find(x => /تذكير/.test(x.subject));
+  assert.ok(m, 'reminder sent'); assert.strictEqual(m.to, 'maryam@sulukera.com,ehamdan@sulukera.com,raljalajil@sulukera.com');
+  assert.ok(m.htmlBody.includes('إعداد الأخصائي')); assert.ok(!m.htmlBody.includes('فن الإقناع'));
+  // استئناف ← إجراء جديد ← لم يعد متأخراً
+  assert.strictEqual(env.api('adminUnhold', { token: ta, id }).ok, true);
+  g = env.api('adminGet', { token: ta, id }).data; assert.strictEqual(g.hold, ''); assert.strictEqual(g.waitDays, 0);
+  assert.ok(env.api('adminGet', { token: ta, id: id2 }).data.waitDays >= 2);
+  // لا متأخر ← لا تذكير
+  sh.data.slice(1).forEach(r => { r[cA] = env.ctx.now_(); });
+  env.mails.length = 0;
+  assert.match(env.api('adminRemindNow', { token: ta }).data, /لا توجد/); assert.strictEqual(env.mails.length, 0);
+});
+
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));

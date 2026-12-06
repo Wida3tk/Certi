@@ -11,6 +11,19 @@ document.querySelectorAll('#aTabs button').forEach(b => b.onclick = () => {
   if (dash) loadDash(); else if (!sup) renderList();
 });
 $('aSearch').oninput = () => renderList();
+/* التصنيف: النوع (قصيرة/طويلة/مباشر)، والحالة الفرعية داخل «بانتظار المراجعة»، والترتيب */
+let TYPE = '', SUB = '';
+const typeOf = r => r.sup || /^(SUP|DIR)-/.test(r.id) ? 'direct' : r.type === 'برنامج طويل' ? 'long' : 'short';
+const subOf = r => r.hold ? 'data' : (r.clearance && [CLR.FINANCE, CLR.DUE, CLR.SIGN].indexOf(r.clearance) >= 0) ? 'clr'
+  : (Array.isArray(r.templates) && !r.templates.length) ? 'notpl' : 'ready';
+const SUBS = [['', 'الكل'], ['ready', 'جاهزة للمراجعة'], ['clr', 'تنتظر المخالصة'], ['data', 'تنتظر بيانات من المتدرب'], ['notpl', 'بلا قالب بعد'], ['late', '⏰ متأخرة (يوما عمل فأكثر)']];
+const isLate = r => r.status === ST.PENDING && !r.hold && r.clearance !== CLR.SIGN && (r.waitDays || 0) >= 2;
+document.querySelectorAll('#aType button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#aType button').forEach(x => x.classList.toggle('on', x === b)); TYPE = b.dataset.t; renderList(); });
+$('aSort').onchange = () => renderList();
+$('aSub').addEventListener('click', e => { const b = e.target.closest('[data-s]'); if (b) { SUB = b.dataset.s; renderList(); } });
+$('bRemind').onclick = async () => { const b = $('bRemind'); busy(b, true);
+  try { alert(await api('adminRemindNow', { token: SESSION.token })); } catch (e) { alert(e.message); } busy(b, false); };
 $('bRefresh').onclick = () => loadAdmin();
 
 /* ---------- الاستيراد من Google Form ---------- */
@@ -54,8 +67,20 @@ function renderList() {
   $('cClr').textContent = nc || ''; $('cClr').classList.toggle('hide', !nc);
   const nn = ALL.filter(r => r.nameChange === NC.PAY).length;
   $('cNc').textContent = nn || ''; $('cNc').classList.toggle('hide', !nn);
-  const l = ALL.filter(r => (!FILTER || (FILTER === '__clr' ? needsClr(r) : FILTER === '__nc' ? r.nameChange === NC.PAY : r.status === FILTER)) &&
-    (!q || [r.nameEn, r.nameAr, r.email, r.certNo, r.id, r.course].some(x => String(x || '').toLowerCase().includes(q))));
+  const base = ALL.filter(r => (!FILTER || (FILTER === '__clr' ? needsClr(r) : FILTER === '__nc' ? r.nameChange === NC.PAY : r.status === FILTER)) &&
+    (!TYPE || typeOf(r) === TYPE) && (!q || [r.nameEn, r.nameAr, r.email, r.certNo, r.id, r.course].some(x => String(x || '').toLowerCase().includes(q))));
+  // الحالات الفرعية تظهر في «بانتظار المراجعة» فقط
+  const pend = FILTER === ST.PENDING;
+  if (!pend) SUB = '';
+  $('aSub').classList.toggle('hide', !pend);
+  if (pend) $('aSub').innerHTML = SUBS.map(([k, t]) => { const n = !k ? base.length : k === 'late' ? base.filter(isLate).length : base.filter(r => subOf(r) === k).length;
+    return (k && !n) ? '' : '<button data-s="' + k + '" class="chip' + (SUB === k ? ' on' : '') + (k === 'late' ? ' late' : '') + '">' + t + ' <b>' + n + '</b></button>'; }).join('');
+  const l = base.filter(r => !SUB || (SUB === 'late' ? isLate(r) : subOf(r) === SUB));
+  const srt = $('aSort').value;
+  l.sort(srt === 'new' ? (a, b) => String(b.lastAction || b.date).localeCompare(String(a.lastAction || a.date)) || String(b.date).localeCompare(String(a.date))
+    : srt === 'course' ? (a, b) => String(a.course).localeCompare(String(b.course), 'ar') || String(a.date).localeCompare(String(b.date))
+    : srt === 'wait' ? (a, b) => (b.waitDays || 0) - (a.waitDays || 0)
+    : (a, b) => String(a.date).localeCompare(String(b.date)));
   $('aList').innerHTML = !l.length ? '<p class="hint">لا توجد طلبات.</p>' :
     '<table><tr><th>التاريخ</th><th>الاسم</th><th>الدورة</th><th>الحالة</th></tr>' +
     l.map(r => '<tr class="click" data-id="' + esc(r.id) + '"><td dir="ltr" style="text-align:right">' + esc(r.date) + '</td><td>' +
@@ -64,6 +89,8 @@ function renderList() {
       (r.group ? '<div class="hint">🗂️ ضمن طلب مجمّع (' + ALL.filter(x => x.group === r.group).length + ')</div>' : '') + '</td><td>' + pill(r.status) +
       (r.clearance ? '<div class="hint">المخالصة: ' + esc(r.clearance) + '</div>' : '') +
       (r.nameChange === NC.PAY ? '<div class="hint">✏️ تعديل الاسم: ' + esc(r.nameChange) + '</div>' : '') +
+      (r.hold && r.status === ST.PENDING ? '<div class="hint" style="color:var(--warn)">⏸ تنتظر بيانات من المتدرب</div>' : '') +
+      (isLate(r) ? '<div class="hint" style="color:var(--err)">⏰ بلا إجراء منذ ' + r.waitDays + ' أيام عمل</div>' : '') +
       (r.certNo ? '<div class="hint" dir="ltr" style="text-align:right">' + esc(r.certNo) + '</div>' : '') + '</td></tr>').join('') + '</table>';
   document.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => openReq(tr.dataset.id));
 }
@@ -236,7 +263,7 @@ async function openReq(id) {
       row('البريد', r.email, true) + row('بريد المنصة', r.platformEmail, true) + row('الجوال', r.phone, true) + row('المدينة', r.city) +
       row('رقم الطلب', r.id, true) + row('تاريخ الطلب', r.date, true) + row('رقم الشهادة', r.certNo, true) +
       row('آخر إجراء بواسطة', r.approvedBy, true) + row('ملاحظات', r.note) + groupInfo(r);
-    renderClr(r); renderNc(r);
+    renderClr(r); renderNc(r); renderHold(r);
     checkDays();
     const canGen = !noTpl && !r.sup && (r.status === ST.PENDING || r.status === ST.ISSUED || r.status === ST.HELD);
     $('dNoTpl').classList.toggle('hide', !noTpl && !r.sup);
@@ -561,3 +588,26 @@ $('bSupGo').onclick = async () => {
   busy(b, false); $('bSupPrev').disabled = false;
   try { ALL = await api('adminList', { token: SESSION.token }); } catch (e) { }
 };
+
+/* ---------- تعليق الطلب: بانتظار بيانات من المتدرب ---------- */
+function renderHold(r) {
+  const box = $('dHold');
+  if (r.status !== ST.PENDING) { box.classList.add('hide'); box.innerHTML = ''; return; }
+  box.classList.remove('hide');
+  if (r.hold) {
+    box.innerHTML = '<b>⏸ الطلب ينتظر بيانات من المتدرب</b> <span class="hint">منذ ' + esc(r.holdAt) + '</span><p style="margin:6px 0">' + esc(r.hold) + '</p>' +
+      '<button class="ghost" id="bUnhold">وصلت البيانات — استئناف المراجعة</button>';
+    $('bUnhold').onclick = async () => { const b = $('bUnhold'); busy(b, true);
+      try { const m = await api('adminUnhold', { token: SESSION.token, id: r.id }); await refreshAndOpen(r.id); msg($('dMsg'), m, 'ok'); } catch (e) { msg($('dMsg'), e.message, 'err'); } busy(b, false); };
+    return;
+  }
+  box.innerHTML = '<button class="ghost" id="bHoldOpen">⏸ تنتظر بيانات من المتدرب</button>' +
+    '<div id="holdForm" class="hide" style="margin-top:10px"><label for="holdNote">ما المطلوب من المتدرب؟</label>' +
+    '<textarea id="holdNote" placeholder="مثال: يُرجى إرسال صورة من المنصة توضح إتمام الدورة، أو تأكيد البريد المستخدم في المنصة."></textarea>' +
+    '<label class="check"><input type="checkbox" id="holdNotify" checked> إرسال المطلوب للمتدرب بالإيميل (يرد على care@)</label>' +
+    '<div class="actions"><button id="bHoldGo">تعليق الطلب</button></div></div>';
+  $('bHoldOpen').onclick = () => { $('holdForm').classList.toggle('hide'); $('holdNote').focus(); };
+  $('bHoldGo').onclick = async () => { const b = $('bHoldGo'); busy(b, true);
+    try { const m = await api('adminHold', { token: SESSION.token, id: r.id, data: { note: $('holdNote').value, notify: $('holdNotify').checked } });
+      await refreshAndOpen(r.id); msg($('dMsg'), m, 'ok'); } catch (e) { msg($('dMsg'), e.message, 'err'); } busy(b, false); };
+}

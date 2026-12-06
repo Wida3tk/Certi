@@ -93,7 +93,7 @@
   <div class="card" id="aListCard">
     <div class="toolbar">
       <input id="aSearch" type="search" placeholder="🔍 بحث بالاسم أو البريد أو رقم الشهادة">
-      <div class="toolbar-btns"><button class="ghost" id="bRefresh">تحديث</button><button class="ghost" id="bImportOpen">استيراد من الفورم</button></div>
+      <div class="toolbar-btns"><button class="ghost" id="bRefresh">تحديث</button><button class="ghost" id="bRemind" title="يرسل الآن تذكير الطلبات المتأخرة للفريق">⏰ تذكير الآن</button><button class="ghost" id="bImportOpen">استيراد من الفورم</button></div>
     </div>
     <div id="importBox" class="src hide" style="margin:8px 0 14px;padding:16px">
       <b>استيراد الطلبات من ردود الفورم</b>
@@ -103,6 +103,13 @@
       <div class="actions"><button id="bImpPreview">معاينة</button><button class="ok hide" id="bImpGo">استيراد</button></div>
       <div id="impOut" style="margin-top:10px"></div>
     </div>
+    <div class="filters">
+      <div class="seg" id="aType" role="group" aria-label="نوع الشهادة">
+        <button data-t="" class="on">كل الشهادات</button><button data-t="short">الدورات القصيرة</button><button data-t="long">البرامج الطويلة</button><button data-t="direct">الإشراف والإصدار المباشر</button>
+      </div>
+      <label class="sortl">الترتيب <select id="aSort"><option value="old">الأقدم أولاً</option><option value="new">الأحدث أولاً</option><option value="course">حسب الدورة</option><option value="wait">الأطول انتظاراً</option></select></label>
+    </div>
+    <div id="aSub" class="chips" role="group" aria-label="حالة الطلبات"></div>
     <div id="aList" class="tablewrap"><p class="hint">جارٍ التحميل...</p></div>
   </div>
 
@@ -130,6 +137,7 @@
         <div class="actions"><button id="bGen">توليد ومعاينة</button></div>
       </div>
     </div>
+    <div id="dHold" class="src hide" style="margin-top:16px;padding:16px"></div>
     <div id="dNc" class="src hide" style="margin-top:16px;padding:16px"></div>
     <div id="dClr" class="src hide" style="margin-top:16px;padding:16px"></div>
     <div id="prev" style="margin-top:16px"></div>

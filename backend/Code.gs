@@ -17,6 +17,9 @@
 const DEFAULTS = {
   // من يحق له فتح لوحة المراجعة (مفصولة بفواصل في Script Properties)
   ADMINS: 'maryam@sulukera.com,care@sulukera.com,ehamdan@sulukera.com,raljalajil@sulukera.com',
+  // تذكير يومي (أيام العمل) بالطلبات التي مضى عليها يوما عمل بلا إجراء: مريم، إيمان (ehamdan@)، روان (raljalajil@)
+  REMIND: 'maryam@sulukera.com,ehamdan@sulukera.com,raljalajil@sulukera.com',
+  REMIND_DAYS: 2,
   // المالية: تأكيد السداد للمخالصة (البرامج الطويلة) ورسوم تعديل الاسم — تُستخدم في المرحلة القادمة
   FINANCE: 'raljalajil@sulukera.com',
   // رابط الموقع (ينتهي بـ /) — منه تُقرأ قائمة الدورات ويُبنى رابط التحقق في QR
@@ -79,6 +82,7 @@ const REQ_HEADERS = [
   'اعتمدها', 'ملاحظات',
   'المخالصة', 'بيانات المخالصة', 'ملف المخالصة', 'تاريخ التوقيع', 'سجل التوقيع',
   'تعديل الاسم', 'بيانات تعديل الاسم',
+  'آخر إجراء', 'بانتظار بيانات', 'تاريخ التعليق',
 ];
 // أعمدة تُحفظ نصاً كما هي (حتى لا يحوّل الشيت الجوال لرقم أو التاريخ لكائن تاريخ)
 const TEXT_COLS = ['تاريخ الطلب', 'الجوال', 'تاريخ البدء', 'تاريخ الإتمام', 'رقم الشهادة', 'تاريخ الإصدار'];
@@ -192,6 +196,10 @@ function setCells_(name, row, obj) {
   if (missing.length) { // عمود جديد (مثل «القالب») في شيت أُنشئ قبل إضافته
     sh.getRange(1, head.length + 1, 1, missing.length).setValues([missing]);
     head = head.concat(missing);
+  }
+  if (name === TABS.REQ && !('آخر إجراء' in obj)) { // كل تعديل على طلب = إجراء (يُستخدم في التذكير)
+    obj = Object.assign({}, obj, { 'آخر إجراء': now_() });
+    if (head.indexOf('آخر إجراء') < 0) { sh.getRange(1, head.length + 1).setValue('آخر إجراء'); head = head.concat(['آخر إجراء']); }
   }
   Object.keys(obj).forEach(k => {
     const c = head.indexOf(k);
@@ -432,6 +440,7 @@ function getMyData(token) {
       note: r['الحالة'] === ST.REJECTED ? r['ملاحظات'] : '',
       clearance: clrState_(r), clearanceFile: !!r['ملف المخالصة'],
       nameEn: r['الاسم بالإنجليزي'], nameChange: r['تعديل الاسم'] || '', sup: r['معرّف الدورة'] === SUP.ID,
+      hold: r['الحالة'] === ST.PENDING ? (r['بانتظار بيانات'] || '') : '',
       nameChangeTo: (jsonOr_(r['بيانات تعديل الاسم'], {}) || {}).nameEn || '',
       nameChangeNote: r['تعديل الاسم'] === NC.REJECTED ? ((jsonOr_(r['بيانات تعديل الاسم'], {}) || {}).reason || '') : '',
     })).reverse(),
@@ -565,6 +574,8 @@ function reqView_(r) {
     clearanceFile: !!r['ملف المخالصة'],
     // يمكن تحويل طلب البرنامج الطويل للمخالصة يدوياً (مثل OBM-P: بعض المتدربين فقط)
     nameChange: r['تعديل الاسم'] || '', nameChangeData: jsonOr_(r['بيانات تعديل الاسم'], null), sup: r['معرّف الدورة'] === SUP.ID,
+    hold: r['بانتظار بيانات'] || '', holdAt: r['تاريخ التعليق'] || '', lastAction: String(r['آخر إجراء'] || r['تاريخ الطلب'] || ''),
+    waitDays: workDays_(ymd_(r['آخر إجراء'] || r['تاريخ الطلب']), ymd_(Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd'))) || 0,
     canStartClr: (!clrState_(r) || clrState_(r) === CLR.NONE) && [ST.PENDING, ST.HELD].indexOf(r['الحالة']) >= 0,
   };
 }
@@ -943,6 +954,81 @@ function adminStats(token) {
     weeks: weeks.map(w => ({ start: new Date(w.start).toISOString().slice(0, 10), end: new Date(w.end).toISOString().slice(0, 10), req: w.req, issued: w.issued })),
     survey: survey, activity: activity,
   };
+}
+
+/* ===================== بانتظار بيانات من المتدرب (تعليق يدوي) ===================== */
+function adminHold(token, id, d) {
+  const by = admin_(token);
+  d = d || {};
+  const r = findReq_(id);
+  if (r['الحالة'] !== ST.PENDING) throw new Error('التعليق للطلبات بانتظار المراجعة فقط.');
+  const note = safe_(clean_(d.note), 600);
+  if (!note) throw new Error('اكتبي ما الذي ننتظره من المتدرب.');
+  setCells_(TABS.REQ, r._row, { 'بانتظار بيانات': note, 'تاريخ التعليق': now_() });
+  log_(by, 'بانتظار بيانات', r['رقم الطلب'], note);
+  if (d.notify) {
+    sendMail_({ to: r['البريد'], subject: 'مطلوب لاستكمال شهادتك | ' + r['اسم الدورة'],
+      htmlBody: shell_('مطلوب لاستكمال شهادتك', '<p>مرحباً ' + esc_(r['الاسم بالعربي'] || r['الاسم بالإنجليزي']) + '،</p>' +
+        '<p>لاستكمال إصدار شهادة <b>' + esc_(r['اسم الدورة']) + '</b> نحتاج منك ما يلي:</p>' +
+        '<p style="background:#FFF4E5;padding:12px 16px;border-radius:8px">' + esc_(note) + '</p>' +
+        '<p>يُرجى الرد على هذه الرسالة بالمطلوب، وسنكمل إصدار شهادتك فور وصوله.</p>') });
+    return 'عُلّق الطلب «بانتظار بيانات» وأُرسل المطلوب للمتدرب.';
+  }
+  return 'عُلّق الطلب «بانتظار بيانات».';
+}
+function adminUnhold(token, id) {
+  const by = admin_(token);
+  const r = findReq_(id);
+  setCells_(TABS.REQ, r._row, { 'بانتظار بيانات': '', 'تاريخ التعليق': '' });
+  log_(by, 'استئناف المراجعة', r['رقم الطلب'], '');
+  return 'عاد الطلب للمراجعة.';
+}
+
+/* ===================== تذكير يومي بالطلبات المتأخرة ===================== */
+/** ما ينتظر إجراءً منا منذ يومي عمل أو أكثر (لا يشمل ما ينتظر المتدرب: التوقيع أو «بانتظار بيانات») */
+function overdue_() {
+  const today = ymd_(Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd')), days = Number(setting_('REMIND_DAYS')) || 2;
+  const out = { review: [], finance: [], names: [] };
+  rows_(TABS.REQ).forEach(r => {
+    const age = workDays_(ymd_(r['آخر إجراء'] || r['تاريخ الطلب']), today);
+    if (age == null || age < days) return;
+    const item = { id: r['رقم الطلب'], name: r['الاسم بالعربي'] || r['الاسم بالإنجليزي'], course: r['اسم الدورة'], age: age };
+    if (r['تعديل الاسم'] === NC.PAY) out.names.push(item);
+    if (r['الحالة'] !== ST.PENDING || r['بانتظار بيانات']) return;
+    const c = clrState_(r);
+    if (c === CLR.FINANCE || c === CLR.DUE) out.finance.push(Object.assign(item, { clr: c }));
+    else if (c !== CLR.SIGN) out.review.push(item);
+  });
+  return out;
+}
+/** يُشغَّل يومياً بمؤقت (installReminders) — أيام العمل فقط */
+function sendReminders(force) {
+  memoReset_();
+  const wd = Number(Utilities.formatDate(new Date(), tz_(), 'u')); // 1=الاثنين ... 5=الجمعة 6=السبت 7=الأحد
+  if (!force && (wd === 5 || wd === 6)) return 0;
+  const o = overdue_(), n = o.review.length + o.finance.length + o.names.length;
+  if (!n) return 0;
+  const list = (title, arr, extra) => !arr.length ? '' : '<h3 style="margin:16px 0 6px;color:' + CONFIG.COLOR_DARK + '">' + title + ' (' + arr.length + ')</h3><ul style="padding-right:18px;margin:0">' +
+    arr.sort((a, b) => b.age - a.age).slice(0, 40).map(x => '<li>' + esc_(x.name) + ' — ' + esc_(x.course) + ' <span style="color:#B54708">(' + x.age + ' أيام عمل' + (extra ? '، ' + esc_(extra(x)) : '') + ')</span></li>').join('') +
+    (arr.length > 40 ? '<li>و' + (arr.length - 40) + ' غيرها…</li>' : '') + '</ul>';
+  sendMail_({ to: setting_('REMIND'), subject: '⏰ تذكير: ' + n + ' طلب شهادة بلا إجراء منذ يومي عمل أو أكثر',
+    htmlBody: shell_('طلبات تنتظر إجراءً منا', '<p>هذه الطلبات لم يُتخذ عليها أي إجراء منذ ' + (Number(setting_('REMIND_DAYS')) || 2) + ' أيام عمل أو أكثر:</p>' +
+      list('بانتظار المراجعة والإصدار', o.review) + list('بانتظار المالية (المخالصة)', o.finance, x => x.clr) + list('طلبات تعديل الاسم', o.names) +
+      '<p style="margin-top:18px"><a href="' + appUrl_() + 'admin.html" style="display:inline-block;background:' + CONFIG.COLOR_PRIMARY + ';color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px">فتح لوحة الإدارة</a></p>' +
+      '<p style="color:#888;font-size:12px">يصل هذا التذكير صباح كل يوم عمل ما دامت هناك طلبات متأخرة.</p>') });
+  log_('النظام', 'تذكير الطلبات المتأخرة', '', n + ' طلب');
+  return n;
+}
+/** تثبيت المؤقت اليومي (8 صباحاً بتوقيت الرياض). يُشغَّل من authorize() */
+function installReminders() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'sendReminders').forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('sendReminders').timeBased().everyDays(1).atHour(8).inTimezone('Asia/Riyadh').create();
+  return 'ok';
+}
+function adminRemindNow(token) {
+  admin_(token);
+  const n = sendReminders(true);
+  return n ? 'أُرسل تذكير بـ ' + n + ' طلب إلى: ' + setting_('REMIND') : 'لا توجد طلبات متأخرة الآن، فلم يُرسل تذكير.';
 }
 
 /* ===================== الاستيراد من Google Form (الطلبات القديمة) =====================
@@ -1451,6 +1537,9 @@ const ACTIONS = {
   adminSupReserve: b => adminSupReserve(b.token, b.data),
   adminSupSend: b => adminSupSend(b.token, b.data),
   adminDirectReserve: b => adminDirectReserve(b.token, b.data),
+  adminHold: b => adminHold(b.token, b.id, b.data),
+  adminUnhold: b => adminUnhold(b.token, b.id),
+  adminRemindNow: b => adminRemindNow(b.token),
   adminCourses: b => (admin_(b.token), courses_()),
   adminNameChangeReject: b => adminNameChangeReject(b.token, b.id, b.reason),
   adminStats: b => adminStats(b.token),
@@ -1499,7 +1588,8 @@ function authorize() {
   DriveApp.getFileById(doc.getId()).setTrashed(true);
   MailApp.getRemainingDailyQuota();
   UrlFetchApp.fetch(siteUrl_() + 'templates/courses.json', { muteHttpExceptions: true });
-  Logger.log('✅ الصلاحيات مكتملة (Google Docs، Drive، البريد، الشيت).');
+  installReminders();
+  Logger.log('✅ الصلاحيات مكتملة (Google Docs، Drive، البريد، الشيت)، والتذكير اليومي مفعّل (8 صباحاً أيام العمل).');
   return 'ok';
 }
 
