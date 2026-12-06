@@ -73,7 +73,8 @@ function verifyUrl_(certNo) { return siteUrl_() + '?v=' + encodeURIComponent(cer
 function appUrl_() { return String(setting_('APP_URL')).replace(/\/?$/, '/'); }
 
 /* ===================== الأوراق ===================== */
-const TABS = { REQ: 'الطلبات', SURVEY: 'الرضا', LOG: 'السجل', DEL: 'المحذوفة' };
+const TABS = { REQ: 'الطلبات', SURVEY: 'الرضا', LOG: 'السجل', DEL: 'المحذوفة', SUPV: 'المشرفون' };
+const SUPV_HEADERS = ['المعرّف', 'الاسم بالإنجليزي', 'البريد', 'الاسم بالعربي', 'أضيف', 'بواسطة'];
 const LOG_HEADERS = ['التاريخ', 'بواسطة', 'الإجراء', 'رقم الطلب', 'تفاصيل'];
 const REQ_HEADERS = [
   'رقم الطلب', 'تاريخ الطلب', 'الاسم بالإنجليزي', 'الاسم بالعربي', 'البريد', 'البريد في المنصة', 'الجوال', 'المدينة',
@@ -968,6 +969,52 @@ function adminStats(token) {
   };
 }
 
+/* ===================== قائمة المشرفين (لشهادات الإشراف) =====================
+ * تُحفظ في تبويب «المشرفون»، ويُختار منها عند إصدار «حضور جلسة نقاش» / «تقديم دورة» بدل لصق الأسماء كل شهر. */
+function supvSheet_() {
+  if (!sheet_(TABS.SUPV)) { ensureTab_(ss_(), TABS.SUPV, SUPV_HEADERS, []); delete MEMO_.sheets[TABS.SUPV]; }
+  return sheet_(TABS.SUPV);
+}
+function supvList_() {
+  supvSheet_();
+  return rows_(TABS.SUPV).filter(r => r['المعرّف']).map(r => ({ id: String(r['المعرّف']), nameEn: r['الاسم بالإنجليزي'], email: r['البريد'], nameAr: r['الاسم بالعربي'] || '' }))
+    .sort((a, b) => String(a.nameEn).localeCompare(String(b.nameEn)));
+}
+function adminSupervisors(token) { admin_(token); return supvList_(); }
+function adminSupervisorSave(token, d) {
+  const by = admin_(token);
+  d = d || {};
+  const nameEn = titleName_(d.nameEn), email = cleanEmail_(d.email), nameAr = safe_(clean_(d.nameAr), 80);
+  if (!NAME_EN_RE.test(nameEn)) throw new Error('اكتبي اسم المشرف بالإنجليزية كما يُطبع على الشهادة.');
+  if (!isEmail_(email)) throw new Error('البريد غير صحيح.');
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const list = supvList_();
+    if (list.some(x => cleanEmail_(x.email) === email && x.id !== String(d.id || ''))) throw new Error('هذا البريد موجود في القائمة مسبقاً.');
+    if (d.id) {
+      const r = rows_(TABS.SUPV).filter(x => String(x['المعرّف']) === String(d.id))[0];
+      if (!r) throw new Error('المشرف غير موجود.');
+      setCells_(TABS.SUPV, r._row, { 'الاسم بالإنجليزي': nameEn, 'البريد': email, 'الاسم بالعربي': nameAr });
+    } else {
+      appendObj_(TABS.SUPV, SUPV_HEADERS, { 'المعرّف': 'SV-' + Utilities.getUuid().replace(/-/g, '').slice(0, 8).toUpperCase(),
+        'الاسم بالإنجليزي': nameEn, 'البريد': email, 'الاسم بالعربي': nameAr, 'أضيف': now_(), 'بواسطة': by });
+    }
+    dirty_(TABS.SUPV);
+    return supvList_();
+  } finally { lock.releaseLock(); }
+}
+function adminSupervisorDelete(token, id) {
+  admin_(token);
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    supvSheet_();
+    const r = rows_(TABS.SUPV).filter(x => String(x['المعرّف']) === String(id))[0];
+    if (!r) throw new Error('المشرف غير موجود.');
+    sheet_(TABS.SUPV).deleteRow(r._row); dirty_(TABS.SUPV);
+    return supvList_();
+  } finally { lock.releaseLock(); }
+}
+
 /* ===================== حذف الطلبات (المكررة والتجريبية) =====================
  * لا يُرسل أي إيميل. الصف يُنقل كما هو إلى تبويب «المحذوفة» (للرجوع إليه)، وملف الشهادة (إن وُجد) يُنقل لسلة Drive.
  * شهادة صادرة محذوفة: صفحة التحقق تعرض «غير موجودة». */
@@ -1587,6 +1634,9 @@ const ACTIONS = {
   adminSupSend: b => adminSupSend(b.token, b.data),
   adminDirectReserve: b => adminDirectReserve(b.token, b.data),
   adminHold: b => adminHold(b.token, b.id, b.data),
+  adminSupervisors: b => adminSupervisors(b.token),
+  adminSupervisorSave: b => adminSupervisorSave(b.token, b.data),
+  adminSupervisorDelete: b => adminSupervisorDelete(b.token, b.id),
   adminDelete: b => adminDelete(b.token, b.ids),
   adminUnhold: b => adminUnhold(b.token, b.id),
   adminRemindNow: b => adminRemindNow(b.token),

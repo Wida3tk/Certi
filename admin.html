@@ -82,8 +82,22 @@
       <div><label for="supEnd" id="supEndL">إلى تاريخ <span class="hint">(اختياري، لأكثر من يوم)</span></label><input id="supEnd" type="date"></div>
       <div id="supCeusBox"><label for="supCeus">الساعات (Learning CEUs)</label><input id="supCeus" dir="ltr" value="0.5" maxlength="6"></div>
     </div>
-    <label for="supList">المستلمون <span class="hint">(سطر لكل شخص: الاسم بالإنجليزية، ثم البريد. يمكن اللصق من Excel)</span></label>
-    <textarea id="supList" dir="ltr" rows="6" placeholder="Yasmeen Alsuqair, yasmeen@example.com&#10;Muna Aboalhoul, muna@example.com"></textarea>
+    <div id="svBox" class="sv-box">
+      <div class="sv-head"><b>المشرفون</b> <span class="hint" id="svCount"></span>
+        <span class="sv-tools"><input id="svSearch" type="search" placeholder="بحث بالاسم أو البريد"><button class="ghost" id="svAll" type="button">تحديد الكل</button><button class="ghost" id="svManage" type="button">إدارة القائمة</button></span></div>
+      <div id="svList" class="sv-list"></div>
+      <div id="svForm" class="hide sv-form">
+        <div class="row">
+          <div><label for="svName">الاسم بالإنجليزية <span class="hint">(كما يُطبع)</span></label><input id="svName" dir="ltr" maxlength="80"></div>
+          <div><label for="svEmail">البريد</label><input id="svEmail" type="email" dir="ltr" maxlength="200"></div>
+          <div><label for="svNameAr">الاسم بالعربية <span class="hint">(اختياري)</span></label><input id="svNameAr" maxlength="80"></div>
+        </div>
+        <div class="actions"><button id="svSave" type="button">إضافة مشرف</button><button class="ghost hide" id="svCancel" type="button">إلغاء التعديل</button></div>
+        <div id="svMsg" class="msg" role="alert"></div>
+      </div>
+    </div>
+    <label for="supList" id="supListL">المستلمون <span class="hint">(سطر لكل شخص: الاسم بالإنجليزية، ثم البريد. يمكن اللصق من Excel)</span></label>
+    <textarea id="supList" dir="ltr" rows="3" placeholder="Yasmeen Alsuqair, yasmeen@example.com&#10;Muna Aboalhoul, muna@example.com"></textarea>
     <div id="supParsed" class="hint" aria-live="polite"></div>
     <div class="actions"><button class="ghost" id="bSupPrev" type="button">معاينة</button><button class="ok" id="bSupGo" type="button">إصدار وإرسال</button></div>
     <div id="supMsg" class="msg" role="alert"></div>

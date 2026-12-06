@@ -91,7 +91,20 @@ const server = http.createServer((req, res) => {
   await page.fill('#supList', 'yasmeen alsuqair, yas@example.com\nMuna Aboalhoul\tmuna@example.com\nbad line');
   assert.match(await page.textContent('#supParsed'), /جاهز: 2[\s\S]*bad line/);
   await page.click('#bSupGo'); assert.match(await page.textContent('#supMsg'), /صحّحي/);
-  await page.fill('#supList', 'yasmeen alsuqair, yas@example.com\nMuna Aboalhoul\tmuna@example.com');
+  // قائمة المشرفين: إضافة مرة واحدة ثم الاختيار منها، مع مستلم يدوي من خارج القائمة
+  await page.waitForSelector('#svList');
+  assert.match(await page.textContent('#svList'), /القائمة فارغة/);
+  await page.click('#svManage');
+  await page.fill('#svName', 'yasmeen alsuqair'); await page.fill('#svEmail', 'yas@example.com'); await page.click('#svSave');
+  await page.waitForSelector('#svList .sv-item');
+  await page.fill('#svName', 'Lama Zarah'); await page.fill('#svEmail', 'lama@example.com'); await page.click('#svSave');
+  await page.waitForFunction(() => document.querySelectorAll('#svList .sv-item').length === 2);
+  assert.match(await page.textContent('#svList'), /Yasmeen Alsuqair/);
+  await page.click('#svManage');
+  await page.check('#svList input.svp >> nth=1'); // Yasmeen (ترتيب أبجدي: Lama ثم Yasmeen)
+  await page.fill('#supList', 'Muna Aboalhoul\tmuna@example.com');
+  await page.dispatchEvent('#supList', 'input');
+  assert.match(await page.textContent('#supParsed'), /جاهز: 2/);
   await page.click('#bSupPrev'); await page.waitForSelector('#supPrev canvas', { timeout: 60000 });
   env.mails.length = 0;
   await page.click('#bSupGo');

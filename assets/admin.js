@@ -8,7 +8,7 @@ document.querySelectorAll('#aTabs button').forEach(b => b.onclick = () => {
   FILTER = b.dataset.f;
   const dash = FILTER === '__dash', sup = FILTER === '__sup';
   $('aListCard').classList.toggle('hide', dash || sup); $('aDash').classList.toggle('hide', !dash); $('aSup').classList.toggle('hide', !sup);
-  if (dash) loadDash(); else if (!sup) renderList();
+  if (dash) loadDash(); else if (sup) supKindChanged(); else renderList();
 });
 $('aSearch').oninput = () => renderList();
 /* التصنيف: النوع (قصيرة/طويلة/مباشر)، والحالة الفرعية داخل «بانتظار المراجعة»، والترتيب */
@@ -526,6 +526,10 @@ let ABA = null, PROGS = null; // ABA = شهادات الفئة المختارة 
 const isProg = k => k === 'aba' || k === 'obm';
 async function supKindChanged() {
   const kind = (document.querySelector('input[name="supKind"]:checked') || {}).value, aba = isProg(kind);
+  $('svBox').classList.toggle('hide', aba);
+  $('supListL').innerHTML = aba ? 'المستلمون <span class="hint">(سطر لكل شخص: الاسم بالإنجليزية، ثم البريد. يمكن اللصق من Excel)</span>'
+    : 'مستلمون من خارج القائمة <span class="hint">(اختياري — سطر لكل شخص: الاسم بالإنجليزية، ثم البريد)</span>';
+  if (!aba) loadSupv();
   $('supAbaBox').classList.toggle('hide', !aba); $('supTitleBox').classList.toggle('hide', aba); $('supCeusBox').classList.toggle('hide', aba);
   $('supStartL').textContent = aba ? 'تاريخ البدء' : 'التاريخ';
   $('supEndL').innerHTML = aba ? 'تاريخ الإتمام' : 'إلى تاريخ <span class="hint">(اختياري، لأكثر من يوم)</span>';
@@ -568,10 +572,12 @@ function supForm() {
 }
 function supPeople() {
   const ok = [], bad = [];
+  const kind = (document.querySelector('input[name="supKind"]:checked') || {}).value;
+  if (!isProg(kind)) (SUPV || []).filter(x => SV_PICK.has(x.id)).forEach(x => ok.push({ nameEn: x.nameEn, email: String(x.email).toLowerCase() }));
   $('supList').value.split(/\n/).map(l => l.trim()).filter(Boolean).forEach(l => {
     const m = l.match(/[^\s,;\t<>]+@[^\s,;\t<>]+\.[^\s,;\t<>]+/);
     const name = titleName(l.replace(m ? m[0] : '', '').replace(/[<>]/g, '').replace(/[,;\t]+/g, ' ').replace(/\s+/g, ' ').trim());
-    if (!m || !/^[A-Za-zÀ-ɏ][A-Za-zÀ-ɏ .'\-]{1,79}$/.test(name)) bad.push(l); else ok.push({ nameEn: name, email: m[0].toLowerCase() });
+    if (!m || !/^[A-Za-zÀ-ɏ][A-Za-zÀ-ɏ .'\-]{1,79}$/.test(name)) bad.push(l); else if (!ok.some(x => x.email === m[0].toLowerCase())) ok.push({ nameEn: name, email: m[0].toLowerCase() });
   });
   return { ok, bad };
 }
@@ -614,7 +620,7 @@ $('bSupGo').onclick = async () => {
     } catch (e) { cell.innerHTML = '<span class="pill p-no">تعذّر</span> ' + esc(e.message); }
   }
   msg($('supMsg'), 'صدرت ' + done + ' من ' + p.ok.length + ' شهادة.' + (done < p.ok.length ? ' أعيدي إصدار من تعذّر بعد التصحيح.' : ''), done === p.ok.length ? 'ok' : 'err');
-  if (done === p.ok.length) { $('supList').value = ''; $('supParsed').innerHTML = ''; $('bSupGo').textContent = 'إصدار وإرسال'; }
+  if (done === p.ok.length) { $('supList').value = ''; SV_PICK.clear(); if (SUPV) renderSupv(); $('supParsed').innerHTML = ''; $('bSupGo').textContent = 'إصدار وإرسال'; }
   busy(b, false); $('bSupPrev').disabled = false;
   try { ALL = await api('adminList', { token: SESSION.token }); } catch (e) { }
 };
@@ -641,3 +647,57 @@ function renderHold(r) {
     try { const m = await api('adminHold', { token: SESSION.token, id: r.id, data: { note: $('holdNote').value, notify: $('holdNotify').checked } });
       await refreshAndOpen(r.id); msg($('dMsg'), m, 'ok'); } catch (e) { msg($('dMsg'), e.message, 'err'); } busy(b, false); };
 }
+
+/* ---------- قائمة المشرفين: تُحفظ مرة، ويُختار منها عند إصدار شهادات الإشراف ---------- */
+let SUPV = null, SV_EDIT = '', SV_MANAGE = false;
+const SV_PICK = new Set();
+async function loadSupv(force) {
+  if (SUPV && !force) return renderSupv();
+  try { SUPV = await api('adminSupervisors', { token: SESSION.token }); } catch (e) { $('svList').innerHTML = '<div class="msg err" style="display:block">' + esc(e.message) + '</div>'; return; }
+  renderSupv();
+}
+function renderSupv() {
+  const q = $('svSearch').value.trim().toLowerCase();
+  const l = (SUPV || []).filter(x => !q || [x.nameEn, x.email, x.nameAr].some(v => String(v || '').toLowerCase().includes(q)));
+  $('svCount').textContent = SUPV && SUPV.length ? '(' + SUPV.length + ' · محدد ' + SV_PICK.size + ')' : '';
+  $('svList').innerHTML = !SUPV || !SUPV.length
+    ? '<p class="hint" style="margin:6px 0">القائمة فارغة. اضغطي «إدارة القائمة» لإضافة المشرفين مرة واحدة، ثم اختاريهم عند كل إصدار.</p>'
+    : !l.length ? '<p class="hint">لا نتائج.</p>'
+    : l.map(x => '<label class="sv-item"><input type="checkbox" class="svp" value="' + esc(x.id) + '"' + (SV_PICK.has(x.id) ? ' checked' : '') + '>' +
+        '<span><b dir="ltr">' + esc(x.nameEn) + '</b>' + (x.nameAr ? ' <span class="hint">' + esc(x.nameAr) + '</span>' : '') + '<br><small dir="ltr" class="hint">' + esc(x.email) + '</small></span>' +
+        (SV_MANAGE ? '<span class="sv-act"><button class="ghost" type="button" data-sve="' + esc(x.id) + '">تعديل</button><button class="danger" type="button" data-svd="' + esc(x.id) + '">حذف</button></span>' : '') +
+        '</label>').join('');
+  $('svAll').classList.toggle('hide', !l.length);
+  $('svAll').textContent = l.length && l.every(x => SV_PICK.has(x.id)) ? 'إلغاء تحديد الكل' : 'تحديد الكل';
+  $('supList').oninput();
+}
+$('svSearch').oninput = renderSupv;
+$('svList').addEventListener('change', e => { if (!e.target.classList.contains('svp')) return; e.target.checked ? SV_PICK.add(e.target.value) : SV_PICK.delete(e.target.value); renderSupv(); });
+$('svList').addEventListener('click', async e => {
+  const ed = e.target.closest('[data-sve]'), del = e.target.closest('[data-svd]');
+  if (!ed && !del) return;
+  e.preventDefault();
+  if (ed) { const x = SUPV.find(v => v.id === ed.dataset.sve); SV_EDIT = x.id;
+    $('svName').value = x.nameEn; $('svEmail').value = x.email; $('svNameAr').value = x.nameAr || '';
+    $('svSave').textContent = 'حفظ التعديل'; $('svCancel').classList.remove('hide'); $('svName').focus(); return; }
+  const x = SUPV.find(v => v.id === del.dataset.svd);
+  if (!confirm('حذف «' + x.nameEn + '» من قائمة المشرفين؟ (لا يؤثر على شهاداته الصادرة)')) return;
+  try { SUPV = await api('adminSupervisorDelete', { token: SESSION.token, id: x.id }); SV_PICK.delete(x.id); renderSupv(); } catch (err) { msg($('svMsg'), err.message, 'err'); }
+});
+$('svAll').onclick = () => {
+  const q = $('svSearch').value.trim().toLowerCase();
+  const l = (SUPV || []).filter(x => !q || [x.nameEn, x.email, x.nameAr].some(v => String(v || '').toLowerCase().includes(q)));
+  const all = l.every(x => SV_PICK.has(x.id));
+  l.forEach(x => all ? SV_PICK.delete(x.id) : SV_PICK.add(x.id)); renderSupv();
+};
+$('svManage').onclick = () => { SV_MANAGE = !SV_MANAGE; $('svForm').classList.toggle('hide', !SV_MANAGE); $('svManage').textContent = SV_MANAGE ? 'إغلاق الإدارة' : 'إدارة القائمة'; renderSupv(); };
+function svReset() { SV_EDIT = ''; $('svName').value = $('svEmail').value = $('svNameAr').value = ''; $('svSave').textContent = 'إضافة مشرف'; $('svCancel').classList.add('hide'); }
+$('svCancel').onclick = svReset;
+$('svSave').onclick = async () => {
+  const b = $('svSave'); busy(b, true); clearMsg($('svMsg'));
+  try {
+    SUPV = await api('adminSupervisorSave', { token: SESSION.token, data: { id: SV_EDIT, nameEn: $('svName').value, email: $('svEmail').value, nameAr: $('svNameAr').value } });
+    msg($('svMsg'), SV_EDIT ? 'حُفظ التعديل.' : 'أُضيف المشرف.', 'ok'); svReset(); renderSupv(); $('svName').focus();
+  } catch (e) { msg($('svMsg'), e.message, 'err'); }
+  busy(b, false);
+};

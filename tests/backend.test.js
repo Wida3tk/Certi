@@ -825,4 +825,21 @@ test('منع التكرار: رسالة واضحة بالتاريخ والحال
   assert.ok(e && /معتمدة/.test(e), 'HELD blocks duplicates: ' + e);
 });
 
+test('قائمة المشرفين: إضافة وتعديل وحذف، بلا تكرار للبريد، وللفريق فقط', () => {
+  const env = fresh();
+  const ta = adminLogin(env, ADMIN), t = login(env, 's@x.com');
+  assert.deepStrictEqual(Array.from(env.api('adminSupervisors', { token: ta }).data), []);
+  assert.strictEqual(env.api('adminSupervisors', { token: t }).ok, false, 'trainee blocked');
+  let l = env.api('adminSupervisorSave', { token: ta, data: { nameEn: 'yasmeen alsuqair', email: 'Yas@x.com', nameAr: 'ياسمين' } }).data;
+  assert.strictEqual(l.length, 1); assert.strictEqual(l[0].nameEn, 'Yasmeen Alsuqair'); assert.strictEqual(l[0].email, 'yas@x.com');
+  assert.match(env.api('adminSupervisorSave', { token: ta, data: { nameEn: 'Other', email: 'yas@x.com' } }).error, /موجود/);
+  assert.match(env.api('adminSupervisorSave', { token: ta, data: { nameEn: 'لمى', email: 'l@x.com' } }).error, /بالإنجليزية/);
+  l = env.api('adminSupervisorSave', { token: ta, data: { nameEn: 'Lama Zarah', email: 'lama@x.com' } }).data;
+  assert.deepStrictEqual(l.map(x => x.nameEn), ['Lama Zarah', 'Yasmeen Alsuqair']);
+  l = env.api('adminSupervisorSave', { token: ta, data: { id: l[0].id, nameEn: 'Lama Zarrah', email: 'lama@x.com' } }).data;
+  assert.strictEqual(l[0].nameEn, 'Lama Zarrah'); assert.strictEqual(l.length, 2);
+  l = env.api('adminSupervisorDelete', { token: ta, id: l[0].id }).data;
+  assert.deepStrictEqual(l.map(x => x.nameEn), ['Yasmeen Alsuqair']);
+});
+
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));

@@ -228,3 +228,19 @@ footer img { height: 34px; display: block; }
 .course-item.blocked, .prog.blocked { opacity: .75; cursor: not-allowed; background: #F7F8FC; }
 .course-item.blocked span, .prog.blocked span { display: flex; flex-direction: column; }
 .course-item.blocked small, .prog.blocked small { color: var(--warn); font-weight: 500; font-size: 12.5px; line-height: 1.6; }
+
+/* قائمة المشرفين */
+.sv-box { border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin: 14px 0 6px; background: #FAFBFE; }
+.sv-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sv-tools { display: flex; gap: 8px; flex-wrap: wrap; margin-inline-start: auto; }
+.sv-tools input { width: 200px; height: 40px; }
+.sv-tools button { padding: 8px 14px; }
+.sv-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; margin-top: 10px; max-height: 360px; overflow-y: auto; }
+.sv-item { display: flex; align-items: center; gap: 10px; margin: 0; padding: 10px 12px; border: 1.5px solid #CDD3E1; border-radius: 12px; background: #fff; cursor: pointer; font-weight: 400; }
+.sv-item:has(input:checked) { border-color: var(--blue); background: #EEF2FF; }
+.sv-item input { width: 18px; height: 18px; accent-color: var(--blue); flex: none; }
+.sv-item > span:nth-of-type(1) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sv-act { display: flex; gap: 4px; }
+.sv-act button { padding: 5px 10px; font-size: 12.5px; }
+.sv-form { margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 10px; }
+@media (max-width: 560px) { .sv-tools { width: 100%; } .sv-tools input { flex: 1; width: auto; } }
