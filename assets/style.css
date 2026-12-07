@@ -244,3 +244,7 @@ footer img { height: 34px; display: block; }
 .sv-act button { padding: 5px 10px; font-size: 12.5px; }
 .sv-form { margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 10px; }
 @media (max-width: 560px) { .sv-tools { width: 100%; } .sv-tools input { flex: 1; width: auto; } }
+.st-box { background: #F5F8FF; border: 1px solid #DCE4FB; border-radius: 12px; padding: 4px 12px 12px; margin-bottom: 4px; }
+.st-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.st-row select { flex: 1 1 320px; min-width: 0; }
+.st-row button { padding: 8px 14px; }

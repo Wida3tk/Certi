@@ -87,6 +87,10 @@ const server = http.createServer((req, res) => {
   await page.click('#bCloseD');
   await page.click('#aTabs button[data-f="__sup"]');
   await page.waitForSelector('#aSup:not(.hide)');
+  // العناوين السابقة: اختيار نوفمبر يملأ العنوان
+  await page.waitForFunction(() => document.querySelectorAll('#stPick option').length >= 3);
+  await page.selectOption('#stPick', { label: await page.$eval('#stPick option:nth-child(2)', o => o.textContent) });
+  assert.match(await page.inputValue('#supTitle'), /Resurgence/);
   await page.fill('#supTitle', 'Ethical Use of Artificial Intelligence in ABA'); await page.fill('#supStart', '2026-08-12');
   await page.fill('#supList', 'yasmeen alsuqair, yas@example.com\nMuna Aboalhoul\tmuna@example.com\nbad line');
   assert.match(await page.textContent('#supParsed'), /جاهز: 2[\s\S]*bad line/);

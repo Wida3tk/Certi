@@ -73,7 +73,13 @@ function verifyUrl_(certNo) { return siteUrl_() + '?v=' + encodeURIComponent(cer
 function appUrl_() { return String(setting_('APP_URL')).replace(/\/?$/, '/'); }
 
 /* ===================== الأوراق ===================== */
-const TABS = { REQ: 'الطلبات', SURVEY: 'الرضا', LOG: 'السجل', DEL: 'المحذوفة', SUPV: 'المشرفون' };
+const TABS = { REQ: 'الطلبات', SURVEY: 'الرضا', LOG: 'السجل', DEL: 'المحذوفة', SUPV: 'المشرفون', STITLES: 'عناوين الإشراف' };
+const STITLE_HEADERS = ['المعرّف', 'النوع', 'العنوان', 'التاريخ', 'إلى تاريخ', 'الساعات', 'آخر استخدام'];
+// عناوين سابقة أدخلتها مريم (2026-12-07) — تُضاف عند إنشاء التبويب أول مرة
+const STITLE_SEED = [
+  { kind: 'session', title: 'Developing Self-Monitoring Skills in Trainees: A Supervision Philosophy', ceus: '0.5', used: '2026-10-31 00:00' },
+  { kind: 'session', title: 'Resurgence: When Problem Behavior Returns', ceus: '0.5', used: '2026-11-30 00:00' },
+];
 const SUPV_HEADERS = ['المعرّف', 'الاسم بالإنجليزي', 'البريد', 'الاسم بالعربي', 'أضيف', 'بواسطة'];
 const LOG_HEADERS = ['التاريخ', 'بواسطة', 'الإجراء', 'رقم الطلب', 'تفاصيل'];
 const REQ_HEADERS = [
@@ -666,6 +672,7 @@ function adminSupReserve(token, d) {
       'الحالة': SUP.DRAFT, 'تاريخ البدء': c.start, 'تاريخ الإتمام': c.end || c.start, 'القالب': 'sup-' + c.kind, 'رقم الشهادة': certNo,
       'اعتمدها': by, 'بيانات الإشراف': JSON.stringify(c), 'المصدر': 'إصدار مباشر (إشراف)',
     });
+    try { stitleUpsert_(c); } catch (e) { console.error('stitle: ' + e); }
     SpreadsheetApp.flush();
     return { id: id, certNo: certNo, verifyUrl: verifyUrl_(certNo), template: 'sup-' + c.kind, nameEn: nameEn, title: c.title, held: c.held };
   } finally { lock.releaseLock(); }
@@ -967,6 +974,42 @@ function adminStats(token) {
     weeks: weeks.map(w => ({ start: new Date(w.start).toISOString().slice(0, 10), end: new Date(w.end).toISOString().slice(0, 10), req: w.req, issued: w.issued })),
     survey: survey, activity: activity,
   };
+}
+
+/* ===================== عناوين شهادات الإشراف السابقة =====================
+ * تُحفظ تلقائياً مع كل إصدار (النوع + العنوان + التاريخ + الساعات)، ويُختار منها لاحقاً بدل إعادة الكتابة. */
+function stitleSheet_() {
+  if (!sheet_(TABS.STITLES)) {
+    ensureTab_(ss_(), TABS.STITLES, STITLE_HEADERS, ['التاريخ', 'إلى تاريخ', 'الساعات', 'آخر استخدام']); delete MEMO_.sheets[TABS.STITLES];
+    STITLE_SEED.forEach(x => appendObj_(TABS.STITLES, STITLE_HEADERS, { 'المعرّف': 'ST-' + Utilities.getUuid().replace(/-/g, '').slice(0, 8).toUpperCase(),
+      'النوع': x.kind, 'العنوان': x.title, 'الساعات': x.ceus, 'آخر استخدام': x.used }));
+  }
+  return sheet_(TABS.STITLES);
+}
+function stitleList_() {
+  stitleSheet_();
+  return rows_(TABS.STITLES).filter(r => r['العنوان']).map(r => ({ id: String(r['المعرّف']), kind: String(r['النوع']), title: String(r['العنوان']),
+    start: String(r['التاريخ'] || ''), end: String(r['إلى تاريخ'] || ''), ceus: String(r['الساعات'] || ''), used: String(r['آخر استخدام'] || '') }))
+    .map((t, i) => Object.assign(t, { _i: i })).sort((a, b) => b.used.localeCompare(a.used) || b._i - a._i);
+}
+/** حفظ/تحديث عنوان (المفتاح: النوع + العنوان) */
+function stitleUpsert_(c) {
+  stitleSheet_();
+  const r = rows_(TABS.STITLES).filter(x => String(x['النوع']) === c.kind && String(x['العنوان']).toLowerCase() === c.title.toLowerCase())[0];
+  const o = { 'النوع': c.kind, 'العنوان': c.title, 'التاريخ': c.start || '', 'إلى تاريخ': c.end || '', 'الساعات': c.ceus || '',
+    'آخر استخدام': Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd HH:mm:ss') };
+  if (r) setCells_(TABS.STITLES, r._row, o);
+  else appendObj_(TABS.STITLES, STITLE_HEADERS, Object.assign({ 'المعرّف': 'ST-' + Utilities.getUuid().replace(/-/g, '').slice(0, 8).toUpperCase() }, o));
+  dirty_(TABS.STITLES);
+}
+function adminSupTitles(token) { admin_(token); return stitleList_(); }
+function adminSupTitleDelete(token, id) {
+  admin_(token);
+  stitleSheet_();
+  const r = rows_(TABS.STITLES).filter(x => String(x['المعرّف']) === String(id))[0];
+  if (!r) throw new Error('العنوان غير موجود.');
+  sheet_(TABS.STITLES).deleteRow(r._row); dirty_(TABS.STITLES);
+  return stitleList_();
 }
 
 /* ===================== قائمة المشرفين (لشهادات الإشراف) =====================
@@ -1635,6 +1678,8 @@ const ACTIONS = {
   adminDirectReserve: b => adminDirectReserve(b.token, b.data),
   adminHold: b => adminHold(b.token, b.id, b.data),
   adminSupervisors: b => adminSupervisors(b.token),
+  adminSupTitles: b => adminSupTitles(b.token),
+  adminSupTitleDelete: b => adminSupTitleDelete(b.token, b.id),
   adminSupervisorSave: b => adminSupervisorSave(b.token, b.data),
   adminSupervisorDelete: b => adminSupervisorDelete(b.token, b.id),
   adminDelete: b => adminDelete(b.token, b.ids),

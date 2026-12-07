@@ -529,7 +529,7 @@ async function supKindChanged() {
   $('svBox').classList.toggle('hide', aba);
   $('supListL').innerHTML = aba ? 'المستلمون <span class="hint">(سطر لكل شخص: الاسم بالإنجليزية، ثم البريد. يمكن اللصق من Excel)</span>'
     : 'مستلمون من خارج القائمة <span class="hint">(اختياري — سطر لكل شخص: الاسم بالإنجليزية، ثم البريد)</span>';
-  if (!aba) loadSupv();
+  if (!aba) { loadSupv(); loadTitles(); }
   $('supAbaBox').classList.toggle('hide', !aba); $('supTitleBox').classList.toggle('hide', aba); $('supCeusBox').classList.toggle('hide', aba);
   $('supStartL').textContent = aba ? 'تاريخ البدء' : 'التاريخ';
   $('supEndL').innerHTML = aba ? 'تاريخ الإتمام' : 'إلى تاريخ <span class="hint">(اختياري، لأكثر من يوم)</span>';
@@ -620,6 +620,7 @@ $('bSupGo').onclick = async () => {
     } catch (e) { cell.innerHTML = '<span class="pill p-no">تعذّر</span> ' + esc(e.message); }
   }
   msg($('supMsg'), 'صدرت ' + done + ' من ' + p.ok.length + ' شهادة.' + (done < p.ok.length ? ' أعيدي إصدار من تعذّر بعد التصحيح.' : ''), done === p.ok.length ? 'ok' : 'err');
+  if (!isProg(c.kind)) loadTitles(true); // العنوان صار محفوظاً للمرات القادمة
   if (done === p.ok.length) { $('supList').value = ''; SV_PICK.clear(); if (SUPV) renderSupv(); $('supParsed').innerHTML = ''; $('bSupGo').textContent = 'إصدار وإرسال'; }
   busy(b, false); $('bSupPrev').disabled = false;
   try { ALL = await api('adminList', { token: SESSION.token }); } catch (e) { }
@@ -700,4 +701,31 @@ $('svSave').onclick = async () => {
     msg($('svMsg'), SV_EDIT ? 'حُفظ التعديل.' : 'أُضيف المشرف.', 'ok'); svReset(); renderSupv(); $('svName').focus();
   } catch (e) { msg($('svMsg'), e.message, 'err'); }
   busy(b, false);
+};
+
+/* ---------- عناوين الإشراف السابقة: اختيار بدل إعادة الكتابة ---------- */
+let STITLES = null;
+const KIND_AR = { session: 'جلسة نقاش', course: 'تقديم دورة' };
+async function loadTitles(force) {
+  if (!STITLES || force) { try { STITLES = await api('adminSupTitles', { token: SESSION.token }); } catch (e) { return; } }
+  const cur = $('stPick').value;
+  const fmt = iso => iso ? iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.slice(0, 4) : '';
+  $('stPick').innerHTML = '<option value="">— عنوان جديد —</option>' + STITLES.map(t => '<option value="' + esc(t.id) + '">' +
+    esc(t.title) + ' — ' + KIND_AR[t.kind] + (t.start ? ' · ' + fmt(t.start) + (t.end ? ' إلى ' + fmt(t.end) : '') : '') + (t.ceus ? ' · ' + esc(t.ceus) + ' CEUs' : '') + '</option>').join('');
+  $('stPick').value = STITLES.some(t => t.id === cur) ? cur : '';
+  $('stDel').classList.toggle('hide', !$('stPick').value);
+}
+$('stPick').onchange = () => {
+  const t = (STITLES || []).find(x => x.id === $('stPick').value);
+  $('stDel').classList.toggle('hide', !t);
+  if (!t) return;
+  const r = document.querySelector('input[name="supKind"][value="' + t.kind + '"]');
+  if (r && !r.checked) { r.checked = true; }
+  $('supTitle').value = t.title; $('supStart').value = t.start || ''; $('supEnd').value = t.end || ''; if (t.ceus) $('supCeus').value = t.ceus;
+  $('supPrev').innerHTML = '';
+};
+$('stDel').onclick = async () => {
+  const t = (STITLES || []).find(x => x.id === $('stPick').value); if (!t) return;
+  if (!confirm('حذف «' + t.title + '» من قائمة العناوين السابقة؟ (لا يؤثر على الشهادات الصادرة)')) return;
+  try { STITLES = await api('adminSupTitleDelete', { token: SESSION.token, id: t.id }); $('stPick').value = ''; loadTitles(); } catch (e) { alert(e.message); }
 };

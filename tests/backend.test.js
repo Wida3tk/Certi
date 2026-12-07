@@ -842,4 +842,23 @@ test('قائمة المشرفين: إضافة وتعديل وحذف، بلا ت�
   assert.deepStrictEqual(l.map(x => x.nameEn), ['Yasmeen Alsuqair']);
 });
 
+test('عناوين الإشراف السابقة: عنوانا أكتوبر ونوفمبر جاهزان، والإصدار يحفظ العنوان والتاريخ والساعات بلا تكرار', () => {
+  const env = fresh();
+  const ta = adminLogin(env, ADMIN);
+  let l = env.api('adminSupTitles', { token: ta }).data;
+  assert.deepStrictEqual(l.map(x => x.title), ['Resurgence: When Problem Behavior Returns', 'Developing Self-Monitoring Skills in Trainees: A Supervision Philosophy']);
+  assert.strictEqual(env.api('adminSupTitles', { token: login(env, 'x@x.com') }).ok, false);
+  const base = { kind: 'session', title: 'Resurgence: When Problem Behavior Returns', start: '2026-12-07', ceus: '0.5' };
+  env.api('adminSupReserve', { token: ta, data: Object.assign({ nameEn: 'A B', email: 'a@x.com' }, base) });
+  env.api('adminSupReserve', { token: ta, data: Object.assign({ nameEn: 'C D', email: 'c@x.com' }, base) });
+  l = env.api('adminSupTitles', { token: ta }).data;
+  assert.strictEqual(l.length, 2, 'same title not duplicated');
+  assert.strictEqual(l[0].title, 'Resurgence: When Problem Behavior Returns'); assert.strictEqual(l[0].start, '2026-12-07'); assert.strictEqual(l[0].ceus, '0.5');
+  env.api('adminSupReserve', { token: ta, data: { kind: 'course', title: 'Techniques of ACT', start: '2026-06-29', end: '2026-07-01', ceus: '09', nameEn: 'R R', email: 'r@x.com' } });
+  l = env.api('adminSupTitles', { token: ta }).data;
+  assert.strictEqual(l.length, 3); assert.strictEqual(l[0].kind, 'course'); assert.strictEqual(l[0].end, '2026-07-01');
+  l = env.api('adminSupTitleDelete', { token: ta, id: l[0].id }).data;
+  assert.strictEqual(l.length, 2);
+});
+
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));
