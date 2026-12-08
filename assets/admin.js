@@ -114,6 +114,7 @@ function renderList() {
       (r.nameChange === NC.PAY ? '<div class="hint">✏️ تعديل الاسم: ' + esc(r.nameChange) + '</div>' : '') +
       (r.hold && r.status === ST.PENDING ? '<div class="hint" style="color:var(--warn)">⏸ تنتظر بيانات من المتدرب</div>' : '') +
       (isLate(r) ? '<div class="hint" style="color:var(--err)">⏰ بلا إجراء منذ ' + r.waitDays + ' أيام عمل</div>' : '') +
+      (r.project === 'لم يتم' && r.status === ST.PENDING ? '<div class="hint" style="color:var(--warn)">📁 المشروع لم يتم</div>' : '') +
       (isDupSure(r) ? '<div class="hint" style="color:var(--err)">🔁 مكرر (نفس البريد والدورة)</div>' : '') +
       (isDupMaybe(r) ? '<div class="hint" style="color:var(--warn)">🔁 قد يكون مكرراً (نفس الاسم والدورة ببريد آخر)</div>' : '') +
       (r.certNo ? '<div class="hint" dir="ltr" style="text-align:right">' + esc(r.certNo) + '</div>' : '') + '</td></tr>').join('') + '</table>';
@@ -290,7 +291,7 @@ async function openReq(id) {
       row('النوع', r.type) + (r.minDays ? '<div class="tag none">شرط الإصدار: مدة إتمام ' + r.minDays + ' أيام على الأقل</div>' : '') +
       row('البريد', r.email, true) + row('بريد المنصة', r.platformEmail, true) + row('الجوال', r.phone, true) + row('المدينة', r.city) +
       row('رقم الطلب', r.id, true) + row('تاريخ الطلب', r.date, true) + row('رقم الشهادة', r.certNo, true) +
-      row('آخر إجراء بواسطة', r.approvedBy, true) + row('ملاحظات', r.note) + groupInfo(r);
+      row('آخر إجراء بواسطة', r.approvedBy, true) + (r.project ? '<div class="tag' + (r.project === 'لم يتم' ? ' none' : '') + '">هل تم إتمام المشروع؟ ' + (r.project === 'تم' ? 'نعم' : 'لا — نُبّه للتواصل مع خدمة العملاء للبدء في المشروع') + '</div>' : '') + row('ملاحظات', r.note) + groupInfo(r);
     renderClr(r); renderNc(r); renderHold(r);
     checkDays();
     const canGen = !noTpl && !r.sup && (r.status === ST.PENDING || r.status === ST.ISSUED || r.status === ST.HELD);

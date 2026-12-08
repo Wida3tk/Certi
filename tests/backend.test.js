@@ -861,4 +861,27 @@ test('عناوين الإشراف السابقة: عنوانا أكتوبر ون
   assert.strictEqual(l.length, 2);
 });
 
+test('المستشار والخبير: «هل تم إتمام المشروع؟» إلزامي؛ «لا» يُقبل مع ملاحظة التواصل مع خدمة العملاء', () => {
+  const env = createEnv({ coursesJson: JSON.stringify([
+    { id: 'persuasion-influence', nameAr: 'فن الإقناع والتأثير', name: 'P', type: 'short', active: true },
+    { id: 'obm-c', nameAr: 'رخصة المستشار', name: 'OBM-C', type: 'long', category: 'obm', projectQuestion: true, active: true, templates: [{ dir: 'obmc-mossab', label: '' }] }]) });
+  env.ctx.setup();
+  const t = login(env, 'pj@x.com'), ta = adminLogin(env, ADMIN);
+  assert.strictEqual(env.api('getMyData', { token: t }).data.courses.find(c => c.id === 'obm-c').projectQuestion, true);
+  assert.match(env.api('submitRequest', { token: t, data: form({ courseIds: ['obm-c'] }) }).error, /المشروع/);
+  env.mails.length = 0;
+  const r = env.api('submitRequest', { token: t, data: form({ courseIds: ['obm-c'], project: 'no' }) });
+  assert.strictEqual(r.ok, true, r.error); assert.strictEqual(r.data.project, 'لم يتم');
+  assert.ok(env.mails.some(m => m.to === 'pj@x.com' && /التواصل مع خدمة العملاء للبدء في المشروع/.test(m.htmlBody)));
+  assert.strictEqual(env.api('adminGet', { token: ta, id: r.data.id }).data.project, 'لم يتم');
+  assert.match(env.api('getMyData', { token: t }).data.requests[0].projectNote, /للبدء في المشروع/);
+  // «نعم» بلا ملاحظة، والدورات العادية بلا سؤال
+  const t2 = login(env, 'pj2@x.com');
+  const r2 = env.api('submitRequest', { token: t2, data: form({ courseIds: ['obm-c'], project: 'yes' }) }).data;
+  assert.strictEqual(env.api('adminGet', { token: ta, id: r2.id }).data.project, 'تم');
+  assert.strictEqual(env.api('getMyData', { token: t2 }).data.requests[0].projectNote, '');
+  const r3 = env.api('submitRequest', { token: t2, data: form() });
+  assert.strictEqual(r3.ok, true, r3.error); assert.strictEqual(env.api('adminGet', { token: ta, id: r3.data.id }).data.project, '');
+});
+
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));

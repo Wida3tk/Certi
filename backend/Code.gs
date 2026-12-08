@@ -89,8 +89,10 @@ const REQ_HEADERS = [
   'اعتمدها', 'ملاحظات',
   'المخالصة', 'بيانات المخالصة', 'ملف المخالصة', 'تاريخ التوقيع', 'سجل التوقيع',
   'تعديل الاسم', 'بيانات تعديل الاسم',
-  'آخر إجراء', 'بانتظار بيانات', 'تاريخ التعليق',
+  'آخر إجراء', 'بانتظار بيانات', 'تاريخ التعليق', 'المشروع',
 ];
+// شهادات المستشار والخبير: «هل تم إتمام المشروع؟» — «لا» يُقبل الطلب مع ملاحظة بالتواصل مع خدمة العملاء
+const PROJECT = { DONE: 'تم', NOT: 'لم يتم', NOTE: 'يُرجى التواصل مع خدمة العملاء للبدء في المشروع' };
 // أعمدة تُحفظ نصاً كما هي (حتى لا يحوّل الشيت الجوال لرقم أو التاريخ لكائن تاريخ)
 const TEXT_COLS = ['تاريخ الطلب', 'الجوال', 'تاريخ البدء', 'تاريخ الإتمام', 'رقم الشهادة', 'تاريخ الإصدار'];
 const SURVEY_HEADERS = ['رقم الطلب', 'التاريخ', 'البريد', 'الدورة']
@@ -250,7 +252,7 @@ function courses_() {
       type: c.type === 'long' ? 'long' : 'short', minDays: Number(c.minDays) || 0, active: c.active === true,
       // أسماء بديلة (كما في الفورم القديم) للمطابقة عند الاستيراد، ونسخ القالب (مثل اختلاف المدرب) — الافتراضي مجلد بنفس المعرّف
       aliases: (Array.isArray(c.aliases) ? c.aliases : []).map(String),
-      clearance: c.clearance === true,
+      clearance: c.clearance === true, projectQuestion: c.projectQuestion === true, // سؤال «هل تم إتمام المشروع؟» (المستشار والخبير)
       // تصنيف ما يراه المتدرب: short (الدورات القصيرة) | aba (تحليل السلوك التطبيقي) | obm (إدارة السلوك التنظيمي)، و label اسم مختصر داخل التصنيف
       category: ['aba', 'obm'].indexOf(c.category) >= 0 ? c.category : 'short', label: String(c.label || c.nameAr),
       // templates: [] صريحة = لا قالب بعد (يُقبل الطلب ويُؤجَّل الإصدار)؛ بلا الحقل = مجلد بنفس المعرّف
@@ -261,7 +263,7 @@ function courses_() {
 }
 function activeCourses_() {
   return courses_().filter(c => c.active).map(c => ({ id: c.id, nameAr: c.nameAr, name: c.name, type: c.type, minDays: c.minDays, clearance: c.clearance,
-    category: c.category || 'short', label: c.label || c.nameAr }));
+    category: c.category || 'short', label: c.label || c.nameAr, projectQuestion: !!c.projectQuestion }));
 }
 function courseById_(id) { return courses_().filter(c => c.id === String(id))[0] || null; }
 
@@ -449,6 +451,7 @@ function getMyData(token) {
       clearance: clrState_(r), clearanceFile: !!r['ملف المخالصة'],
       nameEn: r['الاسم بالإنجليزي'], nameChange: r['تعديل الاسم'] || '', sup: r['معرّف الدورة'] === SUP.ID,
       hold: r['الحالة'] === ST.PENDING ? (r['بانتظار بيانات'] || '') : '',
+      projectNote: r['المشروع'] === PROJECT.NOT && ACTIVE_ST_.indexOf(r['الحالة']) >= 0 && r['الحالة'] !== ST.ISSUED ? PROJECT.NOTE : '',
       nameChangeTo: (jsonOr_(r['بيانات تعديل الاسم'], {}) || {}).nameEn || '',
       nameChangeNote: r['تعديل الاسم'] === NC.REJECTED ? ((jsonOr_(r['بيانات تعديل الاسم'], {}) || {}).reason || '') : '',
     })).reverse(),
@@ -502,6 +505,9 @@ function submitRequest(token, d) {
     d.survey.some((v, i) => !(Number(v) >= 1 && Number(v) <= CONFIG.SURVEY[i].max && Number(v) % 1 === 0)))
     throw new Error('أكمل جميع أسئلة استبيان الرضا.');
   if (!clean_(d.comment)) throw new Error('اكتب ملاحظاتك أو مقترحاتك في آخر الاستبيان.');
+  const askProject = courses.some(c => c.projectQuestion);
+  if (askProject && ['yes', 'no'].indexOf(d.project) < 0) throw new Error('أجب على سؤال: هل تم إتمام المشروع؟');
+  const projectVal = askProject ? (d.project === 'yes' ? PROJECT.DONE : PROJECT.NOT) : '';
 
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
@@ -525,7 +531,7 @@ function submitRequest(token, d) {
         'البريد': email, 'البريد في المنصة': safe_(platformEmail, 200), 'الجوال': safe_(phone, 20), 'المدينة': safe_(city, 60),
         'معرّف الدورة': c.id, 'اسم الدورة': c.nameAr, 'اسم الدورة (EN)': c.name,
         'نوع البرنامج': TYPE_LABEL[c.type], 'رقم المجموعة': group,
-        'الحالة': ST.PENDING, 'المخالصة': c.clearance ? CLR.FINANCE : '',
+        'الحالة': ST.PENDING, 'المخالصة': c.clearance ? CLR.FINANCE : '', 'المشروع': c.projectQuestion ? projectVal : '',
       });
       if (c.clearance) notifyFinance_(id, nameAr, email, c.nameAr);
       // الاستبيان: نفس الإجابات تُسجَّل لكل دورة حتى تبقى إحصاءات كل دورة صحيحة
@@ -547,11 +553,12 @@ function submitRequest(token, d) {
             ? 'تُصدر الشهادة بعد إصدار المخالصة المالية، خلال ' + CONFIG.ISSUE_DAYS_PROGRAMS + '، علماً بأن يومي الجمعة والسبت عطلة رسمية. عند جاهزية المخالصة يصلك بريد لمراجعتها وتوقيعها إلكترونياً. '
             : 'تُصدر الشهادة خلال ' + CONFIG.ISSUE_DAYS + '، علماً بأن يومي الجمعة والسبت عطلة رسمية. ') + (fresh.length > 1 ? 'تُراجَع كل شهادة على حدة، وتصلك كل واحدة فور اعتمادها' : 'ستصلك على بريدك هذا') +
           '، وتجدها أيضاً في «شهاداتي».</p>' +
+          (projectVal === PROJECT.NOT ? '<p style="background:#FFF4E5;padding:12px 16px;border-radius:8px"><b>ملاحظة:</b> أفدت بأن المشروع لم يتم بعد. ' + PROJECT.NOTE + ' على ' + CONFIG.REPLY_TO + '، أو بالرد على هذه الرسالة.</p>' : '') +
           '<p>الاسم كما سيظهر على الشهادة: <b dir="ltr">' + esc_(nameEn) + '</b></p>' +
           '<p style="color:#666;font-size:13px">إذا كان في الاسم خطأ، يُرجى الرد على هذه الرسالة قبل إصدار الشهادة؛ فتعديل الاسم بعد الإصدار يترتب عليه رسوم إضافية.</p>'),
       });
     } catch (e) { console.error('confirm mail: ' + e); }
-    return { id: ids[0], ids: ids, group: group, skipped: skipped, requests: getMyData(token).requests };
+    return { id: ids[0], ids: ids, group: group, skipped: skipped, project: projectVal, requests: getMyData(token).requests };
   } finally { lock.releaseLock(); }
 }
 
@@ -593,7 +600,7 @@ function reqView_(r) {
     clearanceFile: !!r['ملف المخالصة'],
     // يمكن تحويل طلب البرنامج الطويل للمخالصة يدوياً (مثل OBM-P: بعض المتدربين فقط)
     nameChange: r['تعديل الاسم'] || '', nameChangeData: jsonOr_(r['بيانات تعديل الاسم'], null), sup: r['معرّف الدورة'] === SUP.ID,
-    hold: r['بانتظار بيانات'] || '', holdAt: r['تاريخ التعليق'] || '', lastAction: String(r['آخر إجراء'] || r['تاريخ الطلب'] || ''),
+    hold: r['بانتظار بيانات'] || '', holdAt: r['تاريخ التعليق'] || '', project: r['المشروع'] || '', lastAction: String(r['آخر إجراء'] || r['تاريخ الطلب'] || ''),
     waitDays: workDays_(ymd_(r['آخر إجراء'] || r['تاريخ الطلب']), ymd_(Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd'))) || 0,
     canStartClr: (!clrState_(r) || clrState_(r) === CLR.NONE) && [ST.PENDING, ST.HELD].indexOf(r['الحالة']) >= 0,
   };

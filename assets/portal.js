@@ -105,7 +105,7 @@ function renderMine(list) {
     '<div class="hint">المخالصة المالية: ' + esc(r.clearance === CLR.SIGN ? 'جاهزة لتوقيعك' : r.clearance === CLR.DUE ? 'بانتظار إتمام السداد' : 'قيد الإعداد لدى المالية') + '</div>';
   $('mineList').innerHTML = '<div class="tablewrap"><table><tr><th>الدورة</th><th>تاريخ الطلب</th><th>الحالة</th><th></th></tr>' +
     list.map(r => '<tr><td>' + esc(r.course) + '</td><td>' + esc(r.date) + '</td><td>' + pill(r.status === ST.HELD ? 'معتمدة، تُرسل بعد المخالصة' : r.status) +
-      (r.note ? '<div class="hint">السبب: ' + esc(r.note) + '</div>' : '') + clrNote(r) + ncNote(r) + (r.hold ? '<div class="warnbox" style="margin-top:6px">📌 مطلوب منك لاستكمال الشهادة: ' + esc(r.hold) + '<br><small>أرسله بالرد على إيميلنا أو إلى care@sulukera.com</small></div>' : '') + '</td><td class="row-actions">' +
+      (r.note ? '<div class="hint">السبب: ' + esc(r.note) + '</div>' : '') + clrNote(r) + ncNote(r) + (r.projectNote ? '<div class="warnbox" style="margin-top:6px">📌 ' + esc(r.projectNote) + ' على <span dir="ltr">care@sulukera.com</span></div>' : '') + (r.hold ? '<div class="warnbox" style="margin-top:6px">📌 مطلوب منك لاستكمال الشهادة: ' + esc(r.hold) + '<br><small>أرسله بالرد على إيميلنا أو إلى care@sulukera.com</small></div>' : '') + '</td><td class="row-actions">' +
       (r.clearance === CLR.SIGN ? '<button data-sign="' + esc(r.id) + '" class="sign">مراجعة وتوقيع المخالصة</button>' : '') +
       (r.status === ST.ISSUED ? '<button data-c="' + esc(r.certNo) + '" class="dl">تحميل الشهادة</button>' : '') +
       (r.clearanceFile ? '<button data-clr="' + esc(r.id) + '" class="ghost dlc">المخالصة الموقّعة</button>' : '') +
@@ -228,6 +228,16 @@ function setCat(cat) {
   if (cat === 'short') document.querySelectorAll('#courseList input').forEach(i => i.checked = PICKED.has(i.value));
   updatePicked();
 }
+/* سؤال المشروع: للشهادات التي فيها projectQuestion (المستشار والخبير) */
+function projAsk() { return COURSES.some(c => PICKED.has(c.id) && c.projectQuestion); }
+function updateProj() {
+  const ask = projAsk();
+  $('projBox').classList.toggle('hide', !ask);
+  if (!ask) document.querySelectorAll('input[name="proj"]').forEach(i => i.checked = false);
+  const v = (document.querySelector('input[name="proj"]:checked') || {}).value;
+  $('projNote').classList.toggle('hide', v !== 'no');
+}
+document.querySelectorAll('input[name="proj"]').forEach(i => i.onchange = updateProj);
 $('catPick').addEventListener('click', e => { const b = e.target.closest('.cat'); if (b) setCat(b.dataset.cat); });
 $('progList').addEventListener('change', e => { if (e.target.name !== 'prog') return; PICKED.clear(); PICKED.add(e.target.value); updatePicked(); });
 function filterCourses() {
@@ -235,6 +245,7 @@ function filterCourses() {
   document.querySelectorAll('#courseList .course-item').forEach(el => el.classList.toggle('hide', !!q && el.textContent.indexOf(q) < 0));
 }
 function updatePicked() {
+  if ($('projBox')) updateProj();
   const sel = COURSES.filter(c => PICKED.has(c.id));
   $('courseCount').textContent = CAT === 'short' && sel.length ? 'اخترت ' + (sel.length === 1 ? 'دورة واحدة' : sel.length + ' دورات') : '';
   const ruled = sel.filter(c => c.minDays);
@@ -268,6 +279,8 @@ $('bSubmit').onclick = async () => {
     if (!v('fCity')) throw new Error('اكتب المدينة.');
     const phone = $('fPhone').value.replace(/[\s\-()]/g, '');
     if (!/^\+?\d{8,15}$/.test(phone)) throw new Error('اكتب رقم الجوال (أرقام فقط، مثال: 0501234567 أو +966501234567).');
+    const proj = (document.querySelector('input[name="proj"]:checked') || {}).value || '';
+    if (projAsk() && !proj) throw new Error('أجب على سؤال: هل تم إتمام المشروع؟');
     if (ANS.some(x => !x)) throw new Error('أكمل جميع أسئلة استبيان الرضا.');
     if (!v('fComment')) throw new Error('اكتب ملاحظاتك أو مقترحاتك في آخر الاستبيان.');
     if (!confirm('سيُطبع اسمك على الشهادة هكذا:\n\n' + nameEn + '\n\nهل الكتابة صحيحة؟')) return;
@@ -276,7 +289,7 @@ $('bSubmit').onclick = async () => {
     let ids = [], requests = null, skipped = [];
     try {
       const res = await api('submitRequest', { token: SESSION.token, data: { courseIds: courseIds, nameEn: nameEn, nameAr: nameAr,
-        platformEmail: v('fPlatformEmail'), city: v('fCity'), phone: phone, survey: ANS, comment: $('fComment').value } });
+        platformEmail: v('fPlatformEmail'), city: v('fCity'), phone: phone, survey: ANS, comment: $('fComment').value, project: proj } });
       ids = res.ids || [res.id]; requests = res.requests; skipped = res.skipped || [];
     } catch (err) {
       // انقطع الاتصال بعد وصول الطلب؟ نتحقق من «شهاداتي» قبل إظهار خطأ
@@ -290,6 +303,7 @@ $('bSubmit').onclick = async () => {
     msg($('pMsg'), (ids.length > 1 ? 'وصل طلبك لـ ' + ids.length + ' شهادات' : 'وصل طلبك (رقم ' + ids[0] + ')') + '. تُصدر الشهادة خلال ' +
       (CAT && CAT !== 'short' ? document.querySelector('.issueDaysPrograms').textContent + ' بعد إصدار المخالصة المالية. يصلك بريد عند جاهزيتها لتوقيعها، ثم تصلك شهادتك وتجدها أيضاً في «شهاداتي».'
         : document.querySelector('.issueDays').textContent + ' وتصلك على بريدك، وتجدها أيضاً في «شهاداتي».') +
+      (proj === 'no' ? '\n\nملاحظة: يُرجى التواصل مع خدمة العملاء للبدء في المشروع على care@sulukera.com.' : '') +
       (skipped.length ? '\nلم يُضف: ' + skipped.map(x => x.course + ' (' + x.reason + ')').join('، ') : ''), 'ok');
     ['fNameEn', 'fNameAr', 'fPlatformEmail', 'fCity', 'fPhone', 'fComment', 'courseSearch'].forEach(i => $(i).value = '');
     PICKED.clear(); CAT = ''; renderCourses();

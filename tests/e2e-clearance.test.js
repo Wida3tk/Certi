@@ -18,7 +18,7 @@ const server = http.createServer((req, res) => {
   const SITE = 'http://localhost:' + server.address().port + '/';
   const env = createEnv({ coursesJson: JSON.stringify([
     { id: 'obm-c', nameAr: 'شهادة إدارة السلوك التنظيمي - رخصة الاستشاري (OBM-C)', name: 'Organizational Behavior Management - Consultant (OBM-C)',
-      type: 'long', category: 'obm', label: 'المستشار (OBM-C)', clearance: true, active: true, templates: [{ dir: 'obmc-mossab', label: 'مصعب' }] },
+      type: 'long', category: 'obm', label: 'المستشار (OBM-C)', clearance: true, projectQuestion: true, active: true, templates: [{ dir: 'obmc-mossab', label: 'مصعب' }] },
     { id: 'obm-p', nameAr: 'رخصة الممارس', name: 'OBM-P', type: 'long', category: 'obm', label: 'الممارس (OBM-P)', active: true },
     { id: 'persuasion-influence', nameAr: 'فن الإقناع والتأثير', name: 'Persuasion', type: 'short', active: true }]) });
   env.ctx.setup(); env.props.SITE_URL = SITE;
@@ -45,6 +45,9 @@ const server = http.createServer((req, res) => {
   const pl = await page.textContent('#progList'); assert.ok(/الممارس/.test(pl) && /المستشار/.test(pl), pl);
   assert.doesNotMatch(await page.textContent('#vPortal'), /برنامج طويل|البرامج الطويلة/);
   await page.check('#progList input[value="obm-c"]');
+  await page.waitForSelector('#projBox:not(.hide)');
+  await page.check('input[name="proj"][value="no"]');
+  assert.ok(await page.isVisible('#projNote'), 'note shown for «لا»');
   await page.screenshot({ path: path.join(OUT, 'cat-obm.png'), fullPage: false, clip: { x: 0, y: 380, width: 1280, height: 520 } });
   await page.fill('#fNameAr', 'لينا خالد العتيبي'); await page.fill('#fNameEn', 'LINA KHALID ALOTAIBI');
   await page.fill('#fPlatformEmail', 'lina.p@example.com'); await page.fill('#fCity', 'الرياض'); await page.fill('#fPhone', '0551234567');
