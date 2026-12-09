@@ -516,6 +516,22 @@ function renderDash(d) {
     mon.slice().reverse().map(m => '<tr><td>' + mName(m.month) + '</td><td><b>' + (m.pct == null ? '—' : m.pct + '%') + '</b></td>' +
       '<td style="width:34%"><div class="htrack"><div class="hbar" style="width:' + (m.pct || 0) + '%"></div></div></td><td>' + (m.csat == null ? '—' : m.csat + '%') + '</td><td>' + m.n + '</td></tr>').join('') +
     '</table></div><p class="hint" style="margin:8px 0 0">نسبة الرضا = متوسط أسئلة التقييم العشرة (من 5) محوّلاً إلى نسبة مئوية. تشمل الدورات القصيرة فقط.</p>') + '</div>';
+  // رضا العملاء — البرامج التدريبية (شيت نموذج Google الخارجي)
+  const ps = d.programSat;
+  const pv = x => x == null ? '—' : x + '%';
+  const psCard = !ps ? '' : '<div class="card"><h3>رضا العملاء — البرامج التدريبية <span class="hint">(نموذج «رضا العملاء | البرنامج التدريبي»)</span></h3>' +
+    (ps.error ? '<p class="hint">' + esc(ps.error) + '</p>' : !ps.monthly.length ? '<p class="hint">لا ردود بعد.</p>' : (() => {
+      const cm = ps.monthly[ps.monthly.length - 1], pm = ps.monthly[ps.monthly.length - 2], t = ps.total;
+      return '<div class="kpis kpis-2">' +
+        tile('نسبة الرضا العامة — ' + mName(cm.month), cm.overall == null ? '—' : cm.overall + '<small>%</small>',
+          (pm && pm.overall != null && cm.overall != null ? (cm.overall >= pm.overall ? '▲ ' : '▼ ') + Math.abs(Math.round((cm.overall - pm.overall) * 10) / 10) + ' نقطة عن ' + mName(pm.month) + ' · ' : '') + cm.n + ' رداً') +
+        tile('منذ البداية', t.overall == null ? '—' : t.overall + '<small>%</small>', t.n + ' رداً · الراضون ' + pv(t.csat) + (t.nps != null ? ' · NPS ' + (t.nps > 0 ? '+' : '') + t.nps : '')) + '</div>' +
+        '<div class="tablewrap"><table class="mtab"><tr><th>الشهر</th><th>الرضا العام</th><th></th><th>تلبية التوقعات</th><th>سهولة التقنية</th><th>التوصية</th><th>الراضون (4–5)</th><th>الردود</th></tr>' +
+        ps.monthly.slice().reverse().map(m => '<tr><td>' + mName(m.month) + '</td><td><b>' + pv(m.overall) + '</b></td>' +
+          '<td style="width:20%"><div class="htrack"><div class="hbar" style="width:' + (m.overall || 0) + '%"></div></div></td>' +
+          '<td>' + pv(m.exp) + '</td><td>' + pv(m.tech) + '</td><td>' + pv(m.rec) + '</td><td>' + pv(m.csat) + '</td><td>' + m.n + '</td></tr>').join('') +
+        '</table></div><p class="hint" style="margin:8px 0 0">كل سؤال = متوسط الإجابات ÷ أعلى درجة × 100 (التوصية من 10، وقبل مايو 2025 كانت من 5). الرضا العام = متوسط الأسئلة الثلاثة. الراضون = من أجاب 4 أو 5 على «تلبية التوقعات». يُحدَّث كل 30 دقيقة.</p>';
+    })()) + '</div>';
   const survey = '<div class="card"><h3>رضا المتدربين <span class="hint">(' + (sv.count || 0) + ' رداً)</span></h3>' +
     (!sv.count ? '<p class="hint">لا ردود بعد.</p>' :
       '<div class="kpis kpis-2">' + tile('متوسط التقييم', sv.avg5 == null ? '—' : sv.avg5 + ' <small>من 5</small>', 'متوسط أسئلة التقييم العشرة') +
@@ -529,7 +545,7 @@ function renderDash(d) {
     '</table></div>') + '</div>';
 
   $('aDash').innerHTML = '<div class="dash-head"><span class="hint">آخر تحديث: ' + esc(d.generated) + ' · إجمالي الطلبات: ' + d.total + '</span><button class="ghost" id="bDashRef">تحديث</button></div>' +
-    tiles + monthly + weekChart + '<div class="grid2 dash-grid">' + overdue + courses + '</div><div class="grid2 dash-grid">' + survey + team + '</div>' + act;
+    tiles + monthly + psCard + weekChart + '<div class="grid2 dash-grid">' + overdue + courses + '</div><div class="grid2 dash-grid">' + survey + team + '</div>' + act;
   $('bDashRef').onclick = () => { const b = $('bDashRef'); busy(b, true); loadDash().finally(() => busy(b, false)); };
 }
 

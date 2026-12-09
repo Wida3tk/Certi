@@ -902,4 +902,28 @@ test('رضا الدورات القصيرة شهرياً كنسبة مئوية (�
   assert.strictEqual(mon[1].pct, 100); assert.strictEqual(mon[1].csat, 100); assert.strictEqual(mon[1].n, 1);
 });
 
+test('رضا العملاء من شيت «البرنامج التدريبي» الخارجي: نسب شهرية، والتوصية من 5 ثم من 10', () => {
+  const H = ['طابع زمني', 'إلى أي مدى لبّى البرنامج التدريبي توقعاتك وساهم في تطوير مهاراتك ؟ ', '  كيف تصف سهولة تجربتك التقنية معنا؟ حيث 5 سهلة جداً : ',
+    'ما مدى احتمال أن توصي ببرامجنا لصديق أو زميل؟ ', 'ملاحظاتك و اقتراحاتك تصنع الفرق ! ', 'اسم البرنامج التدريبي :', 'كيف تعرفت علينا ؟ '];
+  const PS = 'PSATxxxxxxxxxxxxxxxxxxxxxxxx';
+  const env = createEnv({ extraSheets: { [PS]: { 'ردود النموذج 1': [H,
+    ['1:51:43 م 2025/02/17', 2, '', 3], ['6:53:31 م 2025/02/18', 5, '', 5],
+    ['1:56:13 ص 2025/05/17', 5, 5, 10], ['10:55:32 م 2025/05/17', 3, 5, 6],
+    ['', '1', '', '1'], ['', '0٫00%', '', '0٫00%'], [], ['راضي جداً', '66٫67%'],
+  ] } } });
+  env.ctx.setup(); env.props.PROGRAM_SAT_SHEET = PS;
+  const ta = adminLogin(env, ADMIN);
+  const p = env.api('adminStats', { token: ta }).data.programSat;
+  assert.ok(!p.error, p.error);
+  assert.deepStrictEqual(p.monthly.map(m => m.month), ['2025-02', '2025-05']);
+  const feb = p.monthly[0], may = p.monthly[1];
+  assert.strictEqual(feb.n, 2); assert.strictEqual(feb.exp, 70); assert.strictEqual(feb.rec, 80); assert.strictEqual(feb.tech, null); assert.strictEqual(feb.overall, 75); assert.strictEqual(feb.csat, 50);
+  assert.strictEqual(may.exp, 80); assert.strictEqual(may.tech, 100); assert.strictEqual(may.rec, 80); assert.strictEqual(may.nps, 0);
+  assert.strictEqual(p.total.n, 4);
+  // بلا صلاحية: رسالة واضحة ولا تتعطل اللوحة
+  const env2 = createEnv({}); env2.ctx.setup(); env2.props.PROGRAM_SAT_SHEET = 'NOPE';
+  const s2 = env2.api('adminStats', { token: adminLogin(env2, ADMIN) });
+  assert.strictEqual(s2.ok, true); assert.ok(/care@/.test(s2.data.programSat.error));
+});
+
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));

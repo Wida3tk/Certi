@@ -28,6 +28,8 @@ const DEFAULTS = {
   PAGES_URL: 'https://wida3tk.github.io/Certi/',
   // رابط الموقع الذي تفتحه الروابط في الإيميلات («شهاداتي»، تعيين كلمة المرور). يصير SITE_URL بعد ربط النطاق
   APP_URL: 'https://certificates.sulukera.com/',
+  // شيت «رضا العملاء | البرنامج التدريبي (الردود)» — يُقرأ للعرض فقط في «📊 المتابعة» (يجب مشاركته مع care@ كعارض)
+  PROGRAM_SAT_SHEET: '1BIUV9SEFUbuDR8hi_8mGZObYXcXj91rBtebcv-PHx30',
   // نظام العمليات: غير مربوط حالياً بقرار مريم (2026-11-24). المرحلة الثانية: يُضاف مصدر البيانات هنا فقط
 };
 
@@ -933,6 +935,51 @@ function monthlySat_(sv, reqs) {
   return Object.keys(months).sort().slice(-12).map(k => { const o = months[k];
     return { month: k, n: o.n, pct: o.cnt ? Math.round(o.sum / o.cnt / 5 * 1000) / 10 : null, csat: o.cnt ? Math.round(o.good / o.cnt * 1000) / 10 : null }; });
 }
+/* رضا العملاء من نموذج Google الخارجي (البرامج التدريبية) — نسب شهرية.
+ * الأسئلة: تلبية التوقعات (1–5)، سهولة التجربة التقنية (1–5)، التوصية (1–5 قبل 2025-05-17، ثم 1–10). */
+const PSAT_REC10_FROM = '2025-05-17';
+function parseArTime_(v) {
+  if (v instanceof Date) return isNaN(v) ? null : Utilities.formatDate(v, tz_(), 'yyyy-MM-dd');
+  const m = String(v || '').match(/(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/);
+  return m ? m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2) : null;
+}
+function programSat_() {
+  const id = setting_('PROGRAM_SAT_SHEET');
+  if (!id) return null;
+  const ck = 'psat:' + id, cache = CacheService.getScriptCache();
+  const hit = cache.get(ck); if (hit) return JSON.parse(hit);
+  let ss;
+  try { ss = SpreadsheetApp.openById(id); }
+  catch (e) { return { error: 'لا يستطيع النظام فتح شيت «رضا العملاء». شاركيه مع care@sulukera.com (عارض).' }; }
+  const sh = ss.getSheets()[0], v = sh.getDataRange().getValues();
+  const head = v.shift().map(h => String(h).trim());
+  const f = re => head.findIndex(h => re.test(h));
+  const c = { time: f(/طابع زمني|timestamp/i), exp: f(/توقعات/), tech: f(/التقنية/), rec: f(/توصي/), prog: f(/اسم البرنامج/) };
+  if (c.time < 0 || c.exp < 0) return { error: 'لم أجد أعمدة التقييم في شيت «رضا العملاء».' };
+  const months = {}, tot = { n: 0 };
+  const acc = (o, k, val, max) => { if (!(val >= 1 && val <= max)) return; o[k] = o[k] || { s: 0, n: 0, good: 0 }; o[k].s += val / max; o[k].n++; if (val / max >= 0.8) o[k].good++; };
+  v.forEach(r => {
+    const d = parseArTime_(r[c.time]); if (!d) return;
+    const exp = Number(r[c.exp]), tech = c.tech >= 0 ? Number(r[c.tech]) : 0, rec = c.rec >= 0 ? Number(r[c.rec]) : 0;
+    if (!(exp >= 1) && !(rec >= 1)) return;
+    const recMax = d >= PSAT_REC10_FROM ? 10 : 5;
+    [months[d.slice(0, 7)] = months[d.slice(0, 7)] || { month: d.slice(0, 7), n: 0, prom: 0, det: 0, n10: 0 }, tot].forEach(o => {
+      o.n++; acc(o, 'exp', exp, 5); acc(o, 'tech', tech, 5); acc(o, 'rec', rec, recMax);
+      if (recMax === 10 && rec >= 1 && rec <= 10) { o.n10 = (o.n10 || 0) + 1; if (rec >= 9) o.prom = (o.prom || 0) + 1; if (rec <= 6) o.det = (o.det || 0) + 1; }
+    });
+  });
+  const pct = x => x && x.n ? Math.round(x.s / x.n * 1000) / 10 : null;
+  const out = o => {
+    const parts = ['exp', 'tech', 'rec'].map(k => pct(o[k])).filter(x => x != null);
+    return { month: o.month, n: o.n, exp: pct(o.exp), tech: pct(o.tech), rec: pct(o.rec),
+      overall: parts.length ? Math.round(parts.reduce((a, b) => a + b, 0) / parts.length * 10) / 10 : null,
+      csat: o.exp && o.exp.n ? Math.round(o.exp.good / o.exp.n * 1000) / 10 : null,
+      nps: o.n10 ? Math.round(((o.prom || 0) - (o.det || 0)) / o.n10 * 100) : null };
+  };
+  const res = { total: out(tot), monthly: Object.keys(months).sort().slice(-12).map(k => out(months[k])), updated: now_() };
+  try { cache.put(ck, JSON.stringify(res), 1800); } catch (e) {}
+  return res;
+}
 function adminStats(token) {
   admin_(token);
   const all = rows_(TABS.REQ);
@@ -986,6 +1033,8 @@ function adminStats(token) {
       monthly: monthlySat_(sv, all),
     };
   } catch (e) { console.error('stats survey: ' + e); }
+  let programSat = null;
+  try { programSat = programSat_(); } catch (e) { console.error('stats psat: ' + e); programSat = { error: 'تعذّرت قراءة شيت «رضا العملاء».' }; }
   let activity = [];
   try { if (sheet_(TABS.LOG)) activity = rows_(TABS.LOG).slice(-40).reverse().map(x => ({ at: x['التاريخ'], by: x['بواسطة'], action: x['الإجراء'], id: x['رقم الطلب'], detail: x['تفاصيل'] })); }
   catch (e) { console.error('stats log: ' + e); }
@@ -1001,7 +1050,7 @@ function adminStats(token) {
     courses: Object.keys(courses).map(k => courses[k]).sort((a, b) => b.req - a.req).slice(0, 10),
     reviewers: Object.keys(reviewers).map(k => ({ by: k, n: reviewers[k] })).sort((a, b) => b.n - a.n),
     weeks: weeks.map(w => ({ start: new Date(w.start).toISOString().slice(0, 10), end: new Date(w.end).toISOString().slice(0, 10), req: w.req, issued: w.issued })),
-    survey: survey, activity: activity,
+    survey: survey, programSat: programSat, activity: activity,
   };
 }
 
