@@ -912,6 +912,27 @@ function workDays_(a, b) {
   for (let t = a + 864e5; t <= b; t += 864e5) { const w = new Date(t).getUTCDay(); if (w !== 5 && w !== 6) n++; }
   return n;
 }
+/** رضا متدربي الدورات القصيرة شهرياً كنسبة مئوية (آخر 12 شهراً):
+ * pct = متوسط أسئلة التقييم (1–5) ÷ 5 × 100، وcsat = نسبة الإجابات 4 أو 5 («راضٍ»/«راضٍ جداً») */
+function monthlySat_(sv, reqs) {
+  const cat = {}; courses_().forEach(c => cat[c.id] = c.category || 'short');
+  const byId = {}; reqs.forEach(r => byId[String(r['رقم الطلب'])] = r);
+  const byName = {}; courses_().forEach(c => byName[c.nameAr] = c.id);
+  const five = CONFIG.SURVEY.filter(q => q.max === 5);
+  const months = {};
+  sv.forEach(x => {
+    const req = byId[String(x['رقم الطلب'])];
+    const cid = req ? String(req['معرّف الدورة']) : byName[x['الدورة']];
+    if (!cid || (cat[cid] || 'short') !== 'short') return; // الدورات القصيرة فقط
+    const m = String(x['التاريخ'] || (req && req['تاريخ الطلب']) || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(m)) return;
+    const o = months[m] = months[m] || { month: m, n: 0, sum: 0, cnt: 0, good: 0 };
+    o.n++;
+    five.forEach(q => { const v = Number(x[q.q]); if (v >= 1 && v <= 5) { o.sum += v; o.cnt++; if (v >= 4) o.good++; } });
+  });
+  return Object.keys(months).sort().slice(-12).map(k => { const o = months[k];
+    return { month: k, n: o.n, pct: o.cnt ? Math.round(o.sum / o.cnt / 5 * 1000) / 10 : null, csat: o.cnt ? Math.round(o.good / o.cnt * 1000) / 10 : null }; });
+}
 function adminStats(token) {
   admin_(token);
   const all = rows_(TABS.REQ);
@@ -962,6 +983,7 @@ function adminStats(token) {
       avg5: five.length ? Math.round(five.reduce((a, q) => a + q.avg, 0) / five.length * 100) / 100 : null,
       // صافي نقاط الترويج على مقياس 1–10: المروّجون 9–10، والمنتقدون 6 فأقل
       nps: rec && rec.vals.length ? Math.round((rec.vals.filter(v => v >= 9).length - rec.vals.filter(v => v <= 6).length) / rec.vals.length * 100) : null,
+      monthly: monthlySat_(sv, all),
     };
   } catch (e) { console.error('stats survey: ' + e); }
   let activity = [];

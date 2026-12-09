@@ -884,4 +884,22 @@ test('المستشار والخبير: «هل تم إتمام المشروع؟»
   assert.strictEqual(r3.ok, true, r3.error); assert.strictEqual(env.api('adminGet', { token: ta, id: r3.data.id }).data.project, '');
 });
 
+test('رضا الدورات القصيرة شهرياً كنسبة مئوية (البرامج الطويلة مستبعدة)', () => {
+  const env = createEnv({ coursesJson: JSON.stringify([
+    { id: 'persuasion-influence', nameAr: 'فن الإقناع والتأثير', name: 'P', type: 'short', active: true },
+    { id: 'obm-p', nameAr: 'الممارس', name: 'OBM-P', type: 'long', category: 'obm', active: true }]) });
+  env.ctx.setup();
+  const ta = adminLogin(env, ADMIN);
+  const all5 = Array(10).fill(5).concat([10]), all3 = Array(10).fill(3).concat([6]);
+  env.api('submitRequest', { token: login(env, 'm1@x.com'), data: form({ survey: all5 }) });
+  env.api('submitRequest', { token: login(env, 'm2@x.com'), data: form({ survey: all3 }) });
+  env.api('submitRequest', { token: login(env, 'm3@x.com'), data: form({ courseIds: ['obm-p'], survey: Array(10).fill(1).concat([1]) }) });
+  // نقل أحد الردود للشهر الماضي
+  const sv = env.sheet('الرضا'); const c = sv.data[0].indexOf('التاريخ'); sv.data[2][c] = '2026-10-15 10:00';
+  const mon = env.api('adminStats', { token: ta }).data.survey.monthly;
+  assert.strictEqual(mon.length, 2, 'obm-p excluded, two months');
+  assert.strictEqual(mon[0].month, '2026-10'); assert.strictEqual(mon[0].pct, 60); assert.strictEqual(mon[0].csat, 0);
+  assert.strictEqual(mon[1].pct, 100); assert.strictEqual(mon[1].csat, 100); assert.strictEqual(mon[1].n, 1);
+});
+
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));

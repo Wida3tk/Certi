@@ -504,6 +504,18 @@ function renderDash(d) {
     '<table>' + d.reviewers.map(x => '<tr><td dir="ltr" style="text-align:right">' + esc(x.by) + '</td><td><b>' + x.n + '</b> شهادة</td></tr>').join('') + '</table>') + '</div>';
 
   const sv = d.survey || {};
+  // رضا الدورات القصيرة شهرياً (نسبة مئوية)
+  const AR_M = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+  const mName = m => AR_M[+m.slice(5, 7) - 1] + ' ' + m.slice(0, 4);
+  const mon = sv.monthly || [], cur = mon[mon.length - 1], prev = mon[mon.length - 2];
+  const monthly = '<div class="card"><h3>رضا متدربي الدورات القصيرة شهرياً</h3>' + (!mon.length ? '<p class="hint">لا ردود بعد.</p>' :
+    '<div class="kpis kpis-2">' + tile('نسبة الرضا — ' + mName(cur.month), (cur.pct == null ? '—' : cur.pct + '<small>%</small>'),
+      (prev && prev.pct != null && cur.pct != null ? (cur.pct >= prev.pct ? '▲ ' : '▼ ') + Math.abs(Math.round((cur.pct - prev.pct) * 10) / 10) + ' نقطة عن ' + mName(prev.month) + ' · ' : '') + cur.n + ' رداً') +
+      tile('نسبة الراضين — ' + mName(cur.month), (cur.csat == null ? '—' : cur.csat + '<small>%</small>'), 'من أجابوا 4 أو 5 على أسئلة التقييم') + '</div>' +
+    '<div class="tablewrap"><table class="mtab"><tr><th>الشهر</th><th>نسبة الرضا</th><th></th><th>الراضون (4–5)</th><th>الردود</th></tr>' +
+    mon.slice().reverse().map(m => '<tr><td>' + mName(m.month) + '</td><td><b>' + (m.pct == null ? '—' : m.pct + '%') + '</b></td>' +
+      '<td style="width:34%"><div class="htrack"><div class="hbar" style="width:' + (m.pct || 0) + '%"></div></div></td><td>' + (m.csat == null ? '—' : m.csat + '%') + '</td><td>' + m.n + '</td></tr>').join('') +
+    '</table></div><p class="hint" style="margin:8px 0 0">نسبة الرضا = متوسط أسئلة التقييم العشرة (من 5) محوّلاً إلى نسبة مئوية. تشمل الدورات القصيرة فقط.</p>') + '</div>';
   const survey = '<div class="card"><h3>رضا المتدربين <span class="hint">(' + (sv.count || 0) + ' رداً)</span></h3>' +
     (!sv.count ? '<p class="hint">لا ردود بعد.</p>' :
       '<div class="kpis kpis-2">' + tile('متوسط التقييم', sv.avg5 == null ? '—' : sv.avg5 + ' <small>من 5</small>', 'متوسط أسئلة التقييم العشرة') +
@@ -517,7 +529,7 @@ function renderDash(d) {
     '</table></div>') + '</div>';
 
   $('aDash').innerHTML = '<div class="dash-head"><span class="hint">آخر تحديث: ' + esc(d.generated) + ' · إجمالي الطلبات: ' + d.total + '</span><button class="ghost" id="bDashRef">تحديث</button></div>' +
-    tiles + weekChart + '<div class="grid2 dash-grid">' + overdue + courses + '</div><div class="grid2 dash-grid">' + survey + team + '</div>' + act;
+    tiles + monthly + weekChart + '<div class="grid2 dash-grid">' + overdue + courses + '</div><div class="grid2 dash-grid">' + survey + team + '</div>' + act;
   $('bDashRef').onclick = () => { const b = $('bDashRef'); busy(b, true); loadDash().finally(() => busy(b, false)); };
 }
 

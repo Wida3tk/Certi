@@ -248,3 +248,4 @@ footer img { height: 34px; display: block; }
 .st-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .st-row select { flex: 1 1 320px; min-width: 0; }
 .st-row button { padding: 8px 14px; }
+.mtab td, .mtab th { white-space: nowrap; } .mtab td:nth-child(3) { white-space: normal; }
