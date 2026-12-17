@@ -451,7 +451,8 @@ test('توحيد الاسم الإنجليزي: أول حرف كبير والب�
 test('المخالصة المالية: المالية ← التوقيع ← PDF + سجل ← إطلاق الشهادة المعلّقة تلقائياً', () => {
   const courses = JSON.stringify([
     { id: 'persuasion-influence', nameAr: 'فن الإقناع والتأثير', name: 'Persuasion', type: 'short', active: true },
-    { id: 'obm-c', nameAr: 'رخصة الاستشاري OBM-C', name: 'OBM-C', type: 'long', clearance: true, active: true }]);
+    { id: 'obm-c', nameAr: 'رخصة الاستشاري OBM-C', name: 'OBM-C', type: 'long', clearance: true, active: true,
+      templates: [{ dir: 'obmc-a', label: 'A' }, { dir: 'obmc-b', label: 'B' }] }]);
   const env = createEnv({ coursesJson: courses }); env.ctx.setup();
   const t = login(env, 'l@x.com');
   env.mails.length = 0;
@@ -470,6 +471,12 @@ test('المخالصة المالية: المالية ← التوقيع ← PDF
   assert.strictEqual(env.mails.length, 0, 'certificate held, no email');
   assert.strictEqual(env.api('adminGet', { token: ta, id }).data.status, 'معتمدة بانتظار المخالصة');
   assert.strictEqual(env.api('verify', { certNo: num.certNo }).data.status, 'notfound', 'held cert not public yet');
+  // تغيير قالب الشهادة المعلّقة قبل إرسالها: نفس الرقم، الملف يُستبدل، تبقى معلّقة بلا إيميل
+  assert.strictEqual(env.api('adminReserveNumber', { token: ta, id }).data.certNo, num.certNo);
+  const re = env.api('adminApprove', { token: ta, data: { id, certNo: num.certNo, pdf: PDF, start: '2026-01-01', end: '2026-11-20', template: 'obmc-b' } });
+  assert.strictEqual(re.ok, true, re.error); assert.strictEqual(env.mails.length, 0, 'still held');
+  g = env.api('adminGet', { token: ta, id }).data;
+  assert.strictEqual(g.status, 'معتمدة بانتظار المخالصة'); assert.strictEqual(g.template, 'obmc-b');
   // يوجد مبلغ ← بانتظار السداد
   assert.strictEqual(env.api('adminClearance', { token: ta, id, data: { outcome: 'due' } }).ok, true);
   assert.strictEqual(env.api('adminGet', { token: ta, id }).data.clearance, 'بانتظار السداد');
