@@ -30,7 +30,9 @@ const DEFAULTS = {
   APP_URL: 'https://certificates.sulukera.com/',
   // شيت «رضا العملاء | البرنامج التدريبي (الردود)» — يُقرأ للعرض فقط في «📊 المتابعة» (يجب مشاركته مع care@ كعارض)
   PROGRAM_SAT_SHEET: '1BIUV9SEFUbuDR8hi_8mGZObYXcXj91rBtebcv-PHx30',
-  // نظام العمليات: غير مربوط حالياً بقرار مريم (2026-11-24). المرحلة الثانية: يُضاف مصدر البيانات هنا فقط
+  // مركز العمليات (Oper، ops.sulukera.com): رابط قراءة فقط لحالة السداد. المفتاح في Script Properties (OPS_TOKEN)
+  // ويُنسخ لـ Cloudflare كسر باسم SULUKERA_CERTIFICATES_INTEGRATION_TOKEN
+  OPS_URL: 'https://ops.sulukera.com/api/integrations/certificates-finance',
 };
 
 const CONFIG = {
@@ -92,6 +94,7 @@ const REQ_HEADERS = [
   'المخالصة', 'بيانات المخالصة', 'ملف المخالصة', 'تاريخ التوقيع', 'سجل التوقيع',
   'تعديل الاسم', 'بيانات تعديل الاسم',
   'آخر إجراء', 'بانتظار بيانات', 'تاريخ التعليق', 'المشروع',
+  'المبلغ المستحق', 'العمليات',
 ];
 // شهادات المستشار والخبير: «هل تم إتمام المشروع؟» — «لا» يُقبل الطلب مع ملاحظة بالتواصل مع خدمة العملاء
 const PROJECT = { DONE: 'تم', NOT: 'لم يتم', NOTE: 'يُرجى التواصل مع خدمة العملاء للبدء في المشروع' };
@@ -510,6 +513,9 @@ function submitRequest(token, d) {
   const askProject = courses.some(c => c.projectQuestion);
   if (askProject && ['yes', 'no'].indexOf(d.project) < 0) throw new Error('أجب على سؤال: هل تم إتمام المشروع؟');
   const projectVal = askProject ? (d.project === 'yes' ? PROJECT.DONE : PROJECT.NOT) : '';
+  // حالة السداد من مركز العمليات (قبل القفل): عليه مبلغ ← المخالصة تلقائياً
+  const ops = opsLookup_([email, platformEmail], [phone]);
+  const owes = !ops.error && ops.remaining > 0;
 
   const lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
@@ -533,9 +539,11 @@ function submitRequest(token, d) {
         'البريد': email, 'البريد في المنصة': safe_(platformEmail, 200), 'الجوال': safe_(phone, 20), 'المدينة': safe_(city, 60),
         'معرّف الدورة': c.id, 'اسم الدورة': c.nameAr, 'اسم الدورة (EN)': c.name,
         'نوع البرنامج': TYPE_LABEL[c.type], 'رقم المجموعة': group,
-        'الحالة': ST.PENDING, 'المخالصة': c.clearance ? CLR.FINANCE : '', 'المشروع': c.projectQuestion ? projectVal : '',
+        'الحالة': ST.PENDING, 'المخالصة': c.clearance || owes ? CLR.FINANCE : '', 'المشروع': c.projectQuestion ? projectVal : '',
+        'المبلغ المستحق': owes ? ops.remaining : '', 'العمليات': ops.off ? '' : opsSnap_(ops),
       });
-      if (c.clearance) notifyFinance_(id, nameAr, email, c.nameAr);
+      if (c.clearance || owes) notifyFinance_(id, nameAr, email, c.nameAr, owes ? ops : null);
+      if (owes) log_('النظام', 'تحويل تلقائي للمخالصة (عليه مبلغ في العمليات)', id, c.nameAr + ' — المتبقي ' + ops.remaining);
       // الاستبيان: نفس الإجابات تُسجَّل لكل دورة حتى تبقى إحصاءات كل دورة صحيحة
       const sv = {}; sv['رقم الطلب'] = id; sv['التاريخ'] = now_(); sv['البريد'] = email; sv['الدورة'] = c.nameAr;
       CONFIG.SURVEY.forEach((x, i) => sv[x.q] = Number(d.survey[i]));
@@ -605,6 +613,8 @@ function reqView_(r) {
     hold: r['بانتظار بيانات'] || '', holdAt: r['تاريخ التعليق'] || '', project: r['المشروع'] || '', lastAction: String(r['آخر إجراء'] || r['تاريخ الطلب'] || ''),
     waitDays: workDays_(ymd_(r['آخر إجراء'] || r['تاريخ الطلب']), ymd_(Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd'))) || 0,
     canStartClr: (!clrState_(r) || clrState_(r) === CLR.NONE) && [ST.PENDING, ST.HELD].indexOf(r['الحالة']) >= 0,
+    due: Number(r['المبلغ المستحق']) || 0,
+    ops: [ST.PENDING, ST.HELD].indexOf(r['الحالة']) >= 0 ? jsonOr_(r['العمليات'], null) : null,
   };
 }
 function adminList(token) {
@@ -613,8 +623,15 @@ function adminList(token) {
 }
 
 function adminGet(token, id) {
-  admin_(token);
-  return reqView_(findReq_(id));
+  const by = admin_(token);
+  let r = findReq_(id), ops = null;
+  // الطلبات المفتوحة: قراءة حيّة من مركز العمليات (مع كاش 10 دقائق)، وتحويل تلقائي للمخالصة إن ظهر عليه مبلغ
+  if ([ST.PENDING, ST.HELD].indexOf(r['الحالة']) >= 0 && r['معرّف الدورة'] !== SUP.ID && !/^(SUP|DIR)-/.test(r['رقم الطلب'])) {
+    ops = opsForReq_(r);
+    if (!ops.off) { opsApply_(r, ops, by); r = findReq_(id); }
+  }
+  if (!ops || ops.off) ops = jsonOr_(r['العمليات'], null) || (ops && ops.off ? ops : null);
+  return Object.assign(reqView_(r), { ops: ops });
 }
 
 /** رقم الشهادة يُحجز قبل التوليد حتى يُطبع على الشهادة ورمز QR — LockService يمنع التكرار */
@@ -1213,6 +1230,7 @@ function sendReminders(force) {
   memoReset_();
   const wd = Number(Utilities.formatDate(new Date(), tz_(), 'u')); // 1=الاثنين ... 5=الجمعة 6=السبت 7=الأحد
   if (!force && (wd === 5 || wd === 6)) return 0;
+  if (!force) { try { opsScan_('النظام', 150); memoReset_(); } catch (e) { console.error('ops scan: ' + e); } }
   const o = overdue_(), n = o.review.length + o.finance.length + o.names.length;
   if (!n) return 0;
   const list = (title, arr, extra) => !arr.length ? '' : '<h3 style="margin:16px 0 6px;color:' + CONFIG.COLOR_DARK + '">' + title + ' (' + arr.length + ')</h3><ul style="padding-right:18px;margin:0">' +
@@ -1401,14 +1419,107 @@ function adminClearanceStart(token, id) {
   notifyFinance_(r['رقم الطلب'], r['الاسم بالعربي'] || r['الاسم بالإنجليزي'], r['البريد'], r['اسم الدورة']);
   return 'حُوّل الطلب للمخالصة المالية، وأُبلغ المحاسب. لن تُرسل الشهادة للمتدرب إلا بعد توقيعه المخالصة (أو اختيار «لا يحتاج مخالصة»).';
 }
-function notifyFinance_(id, nameAr, email, course) {
+/* ===================== مركز العمليات (Oper): حالة السداد =====================
+ * يُسأل بإيميلات المتدرب وجواله، ويرد بطلباته المالية فقط (البرنامج، الإجمالي، المدفوع، المتبقي، الأقساط المتأخرة).
+ * عليه مبلغ ← شارة «💰 عليه مبلغ» + تحويل الطلب للمخالصة المالية تلقائياً (إن لم يكن في مسارها، ولم يُختر «لا تحتاج مخالصة»).
+ * أي تعذّر في الاتصال لا يوقف الطلب: يُسجَّل «تعذّرت القراءة» ويُعاد الفحص لاحقاً. */
+function opsToken_() { return PropertiesService.getScriptProperties().getProperty('OPS_TOKEN') || ''; }
+function opsLookup_(emails, phones) {
+  if (!opsToken_()) return { error: 'الربط مع مركز العمليات غير مفعّل بعد.', off: true };
+  emails = emails.map(cleanEmail_).filter(isEmail_).filter((x, i, a) => a.indexOf(x) === i);
+  phones = phones.map(x => String(x || '').replace(/^'/, '').replace(/\D/g, '')).filter(x => x.length >= 8).filter((x, i, a) => a.indexOf(x) === i);
+  if (!emails.length && !phones.length) return { error: 'لا بريد ولا جوال للبحث.' };
+  const key = 'ops:' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, emails.join(',') + '|' + phones.join(','), Utilities.Charset.UTF_8));
+  const cache = CacheService.getScriptCache(), hit = cache.get(key);
+  if (hit) return JSON.parse(hit);
+  let res;
+  try {
+    const r = UrlFetchApp.fetch(setting_('OPS_URL'), { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      headers: { 'x-sulukera-integration-token': opsToken_() }, payload: JSON.stringify({ emails: emails, phones: phones }) });
+    const code = r.getResponseCode(), body = jsonOr_(r.getContentText(), {}) || {};
+    if (code !== 200) res = { error: code === 401 || code === 403 ? 'مفتاح الربط غير مطابق في مركز العمليات.' : 'تعذّرت القراءة من مركز العمليات (' + code + ').' };
+    else res = { found: !!body.found, remaining: Number(body.remaining) || 0, at: now_(),
+      orders: (body.orders || []).map(o => ({ no: o.orderNumber, program: [o.program, o.track].filter(Boolean).join(' — '), plan: o.paymentPlan, status: o.status,
+        total: +o.total || 0, paid: +o.paid || 0, remaining: +o.remaining || 0, withdrawn: !!o.withdrawn,
+        overdue: +o.overdueInstallments || 0, overdueAmount: +o.overdueAmount || 0, nextDate: o.nextDueDate || '', nextAmount: +o.nextDueAmount || 0 })) };
+  } catch (e) { res = { error: 'تعذّر الاتصال بمركز العمليات.' }; }
+  if (!res.error) { try { cache.put(key, JSON.stringify(res), 600); } catch (e) { } }
+  return res;
+}
+function opsForReq_(r) { return opsLookup_([r['البريد'], r['البريد في المنصة']], [r['الجوال']]); }
+function opsSnap_(res) { return JSON.stringify(res.error ? { error: res.error, at: now_() } : res).slice(0, 45000); }
+/** تحديث لقطة العمليات على الطلب، وتحويله للمخالصة تلقائياً إن كان عليه مبلغ */
+function opsApply_(r, res, by) {
+  if (res.off) return false;
+  // لقطة القراءة لا تُعد «إجراءً» (لا تغيّر «آخر إجراء» الذي يعتمد عليه التذكير)، ولا تُكتب إن لم يتغير شيء
+  const strip = x => { const o = Object.assign({}, jsonOr_(x, {}) || {}); delete o.at; return JSON.stringify(o); };
+  const cells = { 'آخر إجراء': r['آخر إجراء'] || r['تاريخ الطلب'] || now_() };
+  if (strip(opsSnap_(res)) !== strip(r['العمليات'])) cells['العمليات'] = opsSnap_(res);
+  if (!res.error && String(res.remaining > 0 ? res.remaining : '') !== String(r['المبلغ المستحق'] || '')) cells['المبلغ المستحق'] = res.remaining > 0 ? res.remaining : '';
+  let started = false;
+  if (!res.error && res.remaining > 0 && [ST.PENDING, ST.HELD].indexOf(r['الحالة']) >= 0 && !clrState_(r) && r['معرّف الدورة'] !== SUP.ID) {
+    cells['المخالصة'] = CLR.FINANCE; cells['آخر إجراء'] = now_(); started = true;
+  }
+  if (Object.keys(cells).length > 1) setCells_(TABS.REQ, r._row, cells);
+  if (started) {
+    log_(by || 'النظام', 'تحويل تلقائي للمخالصة (عليه مبلغ في العمليات)', r['رقم الطلب'], r['اسم الدورة'] + ' — المتبقي ' + res.remaining);
+    notifyFinance_(r['رقم الطلب'], r['الاسم بالعربي'] || r['الاسم بالإنجليزي'], r['البريد'], r['اسم الدورة'], res);
+  }
+  return started;
+}
+/** فحص الطلبات المفتوحة دفعة واحدة (زر في اللوحة + يومياً مع التذكير). الطلبات الأقدم فحصاً أولاً */
+function opsScan_(by, limit) {
+  if (!opsToken_()) return { checked: 0, due: 0, started: 0, errors: 0, off: true };
+  const open = rows_(TABS.REQ).filter(r => [ST.PENDING, ST.HELD].indexOf(r['الحالة']) >= 0 && r['معرّف الدورة'] !== SUP.ID && !/^(SUP|DIR)-/.test(r['رقم الطلب']));
+  const at = r => (jsonOr_(r['العمليات'], {}) || {}).at || '';
+  open.sort((a, b) => at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0);
+  const t0 = Date.now(), out = { checked: 0, due: 0, started: 0, errors: 0, left: 0 };
+  for (let i = 0; i < open.length; i++) {
+    if (out.checked >= (limit || 150) || Date.now() - t0 > 240000) { out.left = open.length - i; break; }
+    const res = opsForReq_(open[i]);
+    out.checked++;
+    if (res.error) out.errors++; else if (res.remaining > 0) out.due++;
+    if (opsApply_(open[i], res, by)) out.started++;
+  }
+  if (out.started || out.errors) log_(by || 'النظام', 'فحص المبالغ من مركز العمليات', '', out.checked + ' طلب، عليه مبلغ ' + out.due + '، حُوّل للمخالصة ' + out.started + (out.errors ? '، تعذّر ' + out.errors : ''));
+  return out;
+}
+function adminOpsScan(token) {
+  const by = admin_(token);
+  const o = opsScan_(by);
+  if (o.off) throw new Error('الربط مع مركز العمليات غير مفعّل بعد. فعّليه من «📊 المتابعة» ← الربط مع مركز العمليات.');
+  return 'فُحص ' + o.checked + ' طلباً مفتوحاً: عليه مبلغ ' + o.due + '، وحُوّل للمخالصة تلقائياً ' + o.started + '.' +
+    (o.errors ? ' تعذّرت قراءة ' + o.errors + '.' : '') + (o.left ? ' بقي ' + o.left + '، أعيدي الضغط لإكمالها.' : '');
+}
+/** حالة الربط + تجربة اتصال */
+function adminOpsStatus(token) {
+  admin_(token);
+  if (!opsToken_()) return { on: false };
+  const r = opsLookup_(['ops-link-check@sulukera.com'], []);
+  return { on: true, ok: !r.error, error: r.error || '', since: PropertiesService.getScriptProperties().getProperty('OPS_TOKEN_AT') || '' };
+}
+/** مفتاح جديد: يُعرض مرة واحدة لنسخه إلى Cloudflare. لا يُكتب في الشيت ولا السجل */
+function adminOpsToken(token) {
+  const by = admin_(token);
+  const t = 'slk_' + Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  PropertiesService.getScriptProperties().setProperty('OPS_TOKEN', t);
+  PropertiesService.getScriptProperties().setProperty('OPS_TOKEN_AT', now_());
+  log_(by, 'توليد مفتاح ربط مركز العمليات', '', '');
+  return { token: t };
+}
+
+function notifyFinance_(id, nameAr, email, course, ops) {
+  const money = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' ر.س';
+  const opsHtml = ops && ops.remaining > 0 ? '<p style="background:#FFF4E5;padding:12px 16px;border-radius:8px">حُوّل للمخالصة تلقائياً لأن عليه مبلغاً في مركز العمليات: <b>' + money(ops.remaining) + '</b><br>' +
+    ops.orders.filter(o => o.remaining > 0).map(o => esc_(o.program) + ' (<span dir="ltr">' + esc_(o.no) + '</span>): الإجمالي ' + money(o.total) + '، المدفوع ' + money(o.paid) + '، المتبقي <b>' + money(o.remaining) + '</b>' +
+      (o.overdue ? '، أقساط متأخرة ' + o.overdue : '')).join('<br>') + '</p>' : '';
   try {
     sendMail_({
       to: setting_('FINANCE'),
       subject: 'طلب مخالصة مالية جديد | ' + course,
       htmlBody: shell_('طلب مخالصة مالية',
         '<p>وصل طلب شهادة لبرنامج يحتاج مخالصة مالية:</p>' +
-        '<p><b>' + esc_(nameAr) + '</b> — <span dir="ltr">' + esc_(email) + '</span><br>البرنامج: <b>' + esc_(course) + '</b><br>رقم الطلب: <span dir="ltr">' + id + '</span></p>' +
+        '<p><b>' + esc_(nameAr) + '</b> — <span dir="ltr">' + esc_(email) + '</span><br>البرنامج: <b>' + esc_(course) + '</b><br>رقم الطلب: <span dir="ltr">' + id + '</span></p>' + opsHtml +
         '<p><a href="' + appUrl_() + 'admin.html" style="display:inline-block;background:' + CONFIG.COLOR_PRIMARY + ';color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px">فتح لوحة الإدارة ← المخالصات</a></p>'),
     });
   } catch (e) { console.error('finance mail: ' + e); }
@@ -1763,6 +1874,9 @@ const ACTIONS = {
   adminDelete: b => adminDelete(b.token, b.ids),
   adminUnhold: b => adminUnhold(b.token, b.id),
   adminRemindNow: b => adminRemindNow(b.token),
+  adminOpsScan: b => adminOpsScan(b.token),
+  adminOpsStatus: b => adminOpsStatus(b.token),
+  adminOpsToken: b => adminOpsToken(b.token),
   adminCourses: b => (admin_(b.token), courses_()),
   adminNameChangeReject: b => adminNameChangeReject(b.token, b.id, b.reason),
   adminStats: b => adminStats(b.token),

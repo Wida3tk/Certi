@@ -16,7 +16,7 @@ let TYPE = '', SUB = '';
 const typeOf = r => r.sup || /^(SUP|DIR)-/.test(r.id) ? 'direct' : r.type === 'برنامج طويل' ? 'long' : 'short';
 const subOf = r => r.hold ? 'data' : (r.clearance && [CLR.FINANCE, CLR.DUE, CLR.SIGN].indexOf(r.clearance) >= 0) ? 'clr'
   : (Array.isArray(r.templates) && !r.templates.length) ? 'notpl' : 'ready';
-const SUBS = [['', 'الكل'], ['ready', 'جاهزة للمراجعة'], ['clr', 'تنتظر المخالصة'], ['data', 'تنتظر بيانات من المتدرب'], ['notpl', 'بلا قالب بعد'], ['late', '⏰ متأخرة (يوما عمل فأكثر)'], ['dup', '🔁 مكررة']];
+const SUBS = [['', 'الكل'], ['ready', 'جاهزة للمراجعة'], ['due', '💰 عليه مبلغ'], ['clr', 'تنتظر المخالصة'], ['data', 'تنتظر بيانات من المتدرب'], ['notpl', 'بلا قالب بعد'], ['late', '⏰ متأخرة (يوما عمل فأكثر)'], ['dup', '🔁 مكررة']];
 /* المكرر: نفس البريد ونفس الدورة في أكثر من طلب غير مرفوض/ملغى */
 const dupKey = r => String(r.email).toLowerCase() + '|' + r.courseId;
 // نفس الاسم العربي (بعد تطبيع الحروف) ونفس الدورة ببريد مختلف: «قد يكون مكرراً» — القرار للفريق
@@ -46,6 +46,8 @@ $('aSub').addEventListener('click', e => { const b = e.target.closest('[data-s]'
 $('bRemind').onclick = async () => { const b = $('bRemind'); busy(b, true);
   try { alert(await api('adminRemindNow', { token: SESSION.token })); } catch (e) { alert(e.message); } busy(b, false); };
 $('bRefresh').onclick = () => loadAdmin();
+$('bOpsScan').onclick = async () => { const b = $('bOpsScan'); busy(b, true);
+  try { alert(await api('adminOpsScan', { token: SESSION.token })); await loadAdmin(); } catch (e) { alert(e.message); } busy(b, false); };
 
 /* ---------- الاستيراد من Google Form ---------- */
 $('bImportOpen').onclick = () => $('importBox').classList.toggle('hide');
@@ -96,9 +98,9 @@ function renderList() {
   const pend = FILTER === ST.PENDING;
   if (!pend) SUB = '';
   $('aSub').classList.toggle('hide', !pend);
-  if (pend) $('aSub').innerHTML = SUBS.map(([k, t]) => { const n = !k ? base.length : k === 'late' ? base.filter(isLate).length : k === 'dup' ? base.filter(isDup).length : base.filter(r => subOf(r) === k).length;
+  if (pend) $('aSub').innerHTML = SUBS.map(([k, t]) => { const n = !k ? base.length : k === 'late' ? base.filter(isLate).length : k === 'dup' ? base.filter(isDup).length : k === 'due' ? base.filter(r => r.due > 0).length : base.filter(r => subOf(r) === k).length;
     return (k && !n) ? '' : '<button data-s="' + k + '" class="chip' + (SUB === k ? ' on' : '') + (k === 'late' ? ' late' : '') + '">' + t + ' <b>' + n + '</b></button>'; }).join('');
-  const l = base.filter(r => !SUB || (SUB === 'late' ? isLate(r) : SUB === 'dup' ? isDup(r) : subOf(r) === SUB));
+  const l = base.filter(r => !SUB || (SUB === 'late' ? isLate(r) : SUB === 'dup' ? isDup(r) : SUB === 'due' ? r.due > 0 : subOf(r) === SUB));
   const srt = $('aSort').value;
   l.sort(srt === 'new' ? (a, b) => String(b.lastAction || b.date).localeCompare(String(a.lastAction || a.date)) || String(b.date).localeCompare(String(a.date))
     : srt === 'course' ? (a, b) => String(a.course).localeCompare(String(b.course), 'ar') || String(a.date).localeCompare(String(b.date))
@@ -110,6 +112,7 @@ function renderList() {
       esc(r.nameAr || '') + '<div dir="ltr" style="text-align:right">' + esc(r.nameEn) + '</div><div class="hint" dir="ltr" style="text-align:right">' + esc(r.email) + '</div></td><td>' + esc(r.course) +
       (r.type ? '<div class="hint">' + esc(r.type) + '</div>' : '') +
       (r.group ? '<div class="hint">🗂️ ضمن طلب مجمّع (' + ALL.filter(x => x.group === r.group).length + ')</div>' : '') + '</td><td>' + pill(r.status) +
+      (r.due > 0 && [ST.PENDING, ST.HELD].indexOf(r.status) >= 0 ? '<div><span class="pill p-due" title="من مركز العمليات">💰 عليه مبلغ: ' + sar(r.due) + '</span></div>' : '') +
       (r.clearance ? '<div class="hint">المخالصة: ' + esc(r.clearance) + '</div>' : '') +
       (r.nameChange === NC.PAY ? '<div class="hint">✏️ تعديل الاسم: ' + esc(r.nameChange) + '</div>' : '') +
       (r.hold && r.status === ST.PENDING ? '<div class="hint" style="color:var(--warn)">⏸ تنتظر بيانات من المتدرب</div>' : '') +
@@ -170,6 +173,33 @@ function renderNc(r) {
 /* ---------- المخالصة المالية (للمحاسب والفريق) ---------- */
 const needsClr = r => r.clearance && r.clearance !== CLR.SIGNED && r.clearance !== CLR.NONE && [ST.REJECTED, ST.REVOKED].indexOf(r.status) < 0;
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+const sar = n => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' ر.س';
+/** بطاقة «من مركز العمليات»: حالة السداد لطلبات المتدرب */
+function opsCard(r) {
+  const o = r.ops;
+  if (!o) return '';
+  const head = '<b>من مركز العمليات</b>' + (o.at ? ' <span class="hint">(' + esc(o.at) + ')</span>' : '');
+  if (o.off) return '<div class="tag none" style="margin-top:8px">' + head + ': الربط غير مفعّل بعد (📊 المتابعة ← الربط مع مركز العمليات).</div>';
+  if (o.error) return '<div class="tag none" style="margin-top:8px">' + head + ': ' + esc(o.error) + ' الطلب يكمل عادي، ويُعاد الفحص تلقائياً.</div>';
+  if (!o.found || !o.orders.length) return '<div class="tag" style="margin-top:8px">' + head + ': لا يوجد ملف بهذا البريد أو الجوال.</div>';
+  return '<div class="opsbox' + (o.remaining > 0 ? ' owe' : '') + '">' + head + (o.remaining > 0 ? ' <span class="pill p-due">💰 عليه مبلغ: ' + sar(o.remaining) + '</span>' : ' <span class="pill p-ok">✓ مسدد</span>') +
+    '<div class="tablewrap"><table><tr><th>البرنامج</th><th>الإجمالي</th><th>المدفوع</th><th>المتبقي</th><th>الأقساط</th></tr>' +
+    o.orders.map(x => '<tr><td>' + esc(x.program) + '<div class="hint" dir="ltr" style="text-align:right">' + esc(x.no) + (x.plan ? ' · ' + esc(x.plan) : '') + '</div></td><td>' + sar(x.total) + '</td><td>' + sar(x.paid) +
+      '</td><td><b' + (x.remaining > 0 ? ' style="color:var(--err)"' : '') + '>' + sar(x.remaining) + '</b></td><td>' + (x.withdrawn ? 'منسحب' : x.overdue ? '<span style="color:var(--err)">' + x.overdue + ' متأخر (' + sar(x.overdueAmount) + ')</span>' :
+      x.nextDate ? '<span class="hint">القادم ' + esc(x.nextDate) + '</span>' : '—') + '</td></tr>').join('') + '</table></div></div>';
+}
+/** قراءة حيّة من مركز العمليات عند فتح طلب مفتوح (الخادم يحوّله للمخالصة إن ظهر عليه مبلغ) */
+async function refreshOps(r) {
+  if ([ST.PENDING, ST.HELD].indexOf(r.status) < 0 || r.sup || /^(SUP|DIR)-/.test(r.id)) return;
+  try {
+    const g = await api('adminGet', { token: SESSION.token, id: r.id });
+    if (!CUR || CUR.id !== r.id) return;
+    const i = ALL.findIndex(x => x.id === r.id); if (i >= 0) ALL[i] = Object.assign({}, ALL[i], g, { ops: g.ops && !g.ops.off ? g.ops : ALL[i].ops });
+    if (g.clearance !== CUR.clearance) { await openReq(r.id); msg($('dMsg'), 'عليه مبلغ في مركز العمليات، فحُوّل الطلب للمخالصة المالية تلقائياً وأُبلغ المحاسب.', 'info'); return; }
+    CUR.ops = g.ops; CUR.due = g.due;
+    if ($('dOps')) $('dOps').innerHTML = opsCard(CUR);
+  } catch (e) { }
+}
 function renderClr(r) {
   const box = $('dClr');
   const startBtn = '<button class="ghost" id="bClrStart">تحويل للمخالصة المالية</button>';
@@ -214,6 +244,8 @@ function renderClr(r) {
   const v = (k, def) => esc(c[k] != null && c[k] !== '' ? c[k] : def || '');
   box.innerHTML = head +
     '<p class="hint" style="margin:6px 0 10px">أكملي بيانات المخالصة ثم اختاري النتيجة. عند «لا يوجد مبلغ» أو «تم السداد» تُرسل المخالصة للمتدرب ليوقّعها، وتُرسل شهادته تلقائياً بعد التوقيع إن كانت معتمدة.</p>' +
+    // اقتراح من مركز العمليات: البرنامج والإجمالي من الطلب الذي عليه مبلغ (أو أحدث طلب)
+    (() => { const oo = r.ops && r.ops.orders && (r.ops.orders.find(x => x.remaining > 0) || r.ops.orders[0]); if (oo && !c.program) { c.program = oo.program; c.total = 'SR ' + oo.total; } return ''; })() +
     '<div class="row"><div><label for="cProg">البرنامج / الخدمة</label><input id="cProg" value="' + v('program', r.course) + '"></div>' +
     '<div><label for="cHours">عدد المواد</label><input id="cHours" value="' + v('hours') + '" placeholder="مثال: 6 مواد"></div>' +
     '<div><label for="cTotal">الإجمالي</label><input id="cTotal" dir="ltr" value="' + v('total') + '" placeholder="SR 3957.15"></div></div>' +
@@ -291,8 +323,9 @@ async function openReq(id) {
       row('النوع', r.type) + (r.minDays ? '<div class="tag none">شرط الإصدار: مدة إتمام ' + r.minDays + ' أيام على الأقل</div>' : '') +
       row('البريد', r.email, true) + row('بريد المنصة', r.platformEmail, true) + row('الجوال', r.phone, true) + row('المدينة', r.city) +
       row('رقم الطلب', r.id, true) + row('تاريخ الطلب', r.date, true) + row('رقم الشهادة', r.certNo, true) +
-      row('آخر إجراء بواسطة', r.approvedBy, true) + (r.project ? '<div class="tag' + (r.project === 'لم يتم' ? ' none' : '') + '">هل تم إتمام المشروع؟ ' + (r.project === 'تم' ? 'نعم' : 'لا — نُبّه للتواصل مع خدمة العملاء للبدء في المشروع') + '</div>' : '') + row('ملاحظات', r.note) + groupInfo(r);
+      row('آخر إجراء بواسطة', r.approvedBy, true) + (r.project ? '<div class="tag' + (r.project === 'لم يتم' ? ' none' : '') + '">هل تم إتمام المشروع؟ ' + (r.project === 'تم' ? 'نعم' : 'لا — نُبّه للتواصل مع خدمة العملاء للبدء في المشروع') + '</div>' : '') + row('ملاحظات', r.note) + groupInfo(r) + '<div id="dOps">' + opsCard(r) + '</div>';
     renderClr(r); renderNc(r); renderHold(r);
+    refreshOps(r);
     checkDays();
     const canGen = !noTpl && !r.sup && (r.status === ST.PENDING || r.status === ST.ISSUED || r.status === ST.HELD);
     $('dNoTpl').classList.toggle('hide', !noTpl && !r.sup);
@@ -378,6 +411,7 @@ $('bGen').onclick = async () => {
 async function approve(test) {
   if (!GEN) return;
   const held = CUR.clearance && CUR.clearance !== CLR.SIGNED && CUR.clearance !== CLR.NONE;
+  if (!test && CUR.due > 0 && !held && !confirm('تنبيه: على المتدرب مبلغ في مركز العمليات (' + sar(CUR.due) + ').\nهل تريدين إصدار الشهادة رغم ذلك؟')) return;
   if (!test && !confirm(held ? 'ستُعتمد الشهادة ' + GEN.certNo + ' وتُحفظ، وتُرسل إلى ' + CUR.email + ' تلقائياً بعد توقيعه المخالصة المالية. متابعة؟'
     : 'سيتم إصدار الشهادة ' + GEN.certNo + ' وإرسالها إلى ' + CUR.email + '. متابعة؟')) return;
   document.querySelectorAll('#dActs button').forEach(x => x.disabled = true);
@@ -545,7 +579,8 @@ function renderDash(d) {
     '</table></div>') + '</div>';
 
   $('aDash').innerHTML = '<div class="dash-head"><span class="hint">آخر تحديث: ' + esc(d.generated) + ' · إجمالي الطلبات: ' + d.total + '</span><button class="ghost" id="bDashRef">تحديث</button></div>' +
-    tiles + monthly + psCard + weekChart + '<div class="grid2 dash-grid">' + overdue + courses + '</div><div class="grid2 dash-grid">' + survey + team + '</div>' + act;
+    '<div class="card" id="opsLink"><h3>الربط مع مركز العمليات</h3><p class="hint">جارٍ الفحص…</p></div>' + tiles + monthly + psCard + weekChart + '<div class="grid2 dash-grid">' + overdue + courses + '</div><div class="grid2 dash-grid">' + survey + team + '</div>' + act;
+  loadOpsLink();
   $('bDashRef').onclick = () => { const b = $('bDashRef'); busy(b, true); loadDash().finally(() => busy(b, false)); };
 }
 
@@ -758,3 +793,30 @@ $('stDel').onclick = async () => {
   if (!confirm('حذف «' + t.title + '» من قائمة العناوين السابقة؟ (لا يؤثر على الشهادات الصادرة)')) return;
   try { STITLES = await api('adminSupTitleDelete', { token: SESSION.token, id: t.id }); $('stPick').value = ''; loadTitles(); } catch (e) { alert(e.message); }
 };
+
+/* ---------- الربط مع مركز العمليات (Oper) ---------- */
+async function loadOpsLink() {
+  const box = $('opsLink'); if (!box) return;
+  let st;
+  try { st = await api('adminOpsStatus', { token: SESSION.token }); } catch (e) { box.innerHTML = '<h3>الربط مع مركز العمليات</h3><p class="hint">' + esc(e.message) + '</p>'; return; }
+  const steps = '<ol class="hint" style="margin:8px 0;padding-right:20px;line-height:1.9">' +
+    '<li>اضغطي «توليد مفتاح» وانسخي المفتاح (يظهر مرة واحدة).</li>' +
+    '<li>في Cloudflare: Workers &amp; Pages ← <b dir="ltr">sulukera-operations</b> ← Settings ← Variables and Secrets ← Add.</li>' +
+    '<li>النوع <b>Secret</b>، والاسم <b dir="ltr">SULUKERA_CERTIFICATES_INTEGRATION_TOKEN</b>، والقيمة المفتاح المنسوخ ← Deploy.</li>' +
+    '<li>ارجعي هنا واضغطي «تحديث»: يجب أن تظهر «✓ متصل».</li></ol>';
+  box.innerHTML = '<h3>الربط مع مركز العمليات</h3>' +
+    (!st.on ? '<p>غير مفعّل بعد. عند تفعيله: كل طلب عليه مبلغ في مركز العمليات تظهر عليه شارة «💰 عليه مبلغ» ويتحوّل للمخالصة المالية تلقائياً.</p>' + steps
+      : st.ok ? '<p><span class="pill p-ok">✓ متصل</span> <span class="hint">' + (st.since ? 'المفتاح من ' + esc(st.since) + '. ' : '') + 'يُفحص كل طلب جديد، وكل الطلبات المفتوحة صباح كل يوم عمل.</span></p>'
+      : '<p><span class="pill p-wait">⚠ ' + esc(st.error) + '</span></p>' + steps) +
+    '<div class="actions" style="margin-top:6px"><button class="ghost" id="bOpsKey">' + (st.on ? 'توليد مفتاح جديد' : 'توليد مفتاح') + '</button></div><div id="opsKeyOut"></div>';
+  $('bOpsKey').onclick = async () => {
+    if (st.on && !confirm('المفتاح الجديد يُلغي القديم، ويتوقف الربط إلى أن تضعيه في Cloudflare. متابعة؟')) return;
+    const b = $('bOpsKey'); busy(b, true);
+    try {
+      const k = await api('adminOpsToken', { token: SESSION.token });
+      $('opsKeyOut').innerHTML = '<div class="tag" style="margin-top:8px">انسخيه الآن إلى Cloudflare (لن يظهر مرة أخرى):<div style="display:flex;gap:8px;margin-top:6px"><input id="opsKeyVal" dir="ltr" readonly value="' + esc(k.token) + '"><button class="ghost" id="bOpsCopy">نسخ</button></div></div>';
+      $('bOpsCopy').onclick = () => { $('opsKeyVal').select(); try { navigator.clipboard.writeText(k.token); } catch (e) { document.execCommand('copy'); } $('bOpsCopy').textContent = 'نُسخ ✓'; };
+    } catch (e) { alert(e.message); }
+    busy(b, false);
+  };
+}

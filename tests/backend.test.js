@@ -933,4 +933,82 @@ test('رضا العملاء من شيت «البرنامج التدريبي» ا
   assert.strictEqual(s2.ok, true); assert.ok(/care@/.test(s2.data.programSat.error));
 });
 
+test('مركز العمليات: عليه مبلغ ← شارة + مخالصة تلقائية + إيميل المحاسب بالمبالغ؛ مسدد أو متعذّر ← الطلب يمشي عادي', () => {
+  let owe = {};   // البريد ← المتبقي
+  let down = false, cfKey = null;
+  const env = createEnv({ ops: (body, headers) => {
+    if (down) return 'throw';
+    if (headers['x-sulukera-integration-token'] !== cfKey) return { code: 403, body: { error: 'x' } };
+    const e = (body.emails || []).find(x => x in owe);
+    if (!e) return { body: { found: false, orders: [], remaining: 0 } };
+    return { body: { found: true, remaining: owe[e], orders: [{ orderNumber: 'OBM-000001', program: 'إدارة السلوك التنظيمي', track: 'ممارس', paymentPlan: 'أقساط',
+      total: 3000, paid: 3000 - owe[e], remaining: owe[e], overdueInstallments: owe[e] ? 1 : 0, overdueAmount: 1000, withdrawn: false }] } };
+  } });
+  env.ctx.setup();
+  const ta = adminLogin(env, ADMIN);
+  // بلا مفتاح: لا اتصال، والطلب عادي
+  const t0 = login(env, 'a0@x.com');
+  const r0 = env.api('submitRequest', { token: t0, data: form() }).data;
+  assert.strictEqual(env.ops.calls.length, 0);
+  assert.strictEqual(env.api('adminGet', { token: ta, id: r0.id }).data.clearance, '');
+  assert.match(env.api('adminOpsScan', { token: ta }).error, /غير مفعّل/);
+  assert.deepStrictEqual(env.api('adminOpsStatus', { token: ta }).data, { on: false });
+  // تفعيل: مفتاح يُعرض مرة، ولا يظهر في السجل
+  assert.ok(env.api('adminOpsToken', { token: login(env, 'x@x.com') }).error, 'trainee blocked');
+  const tok = env.api('adminOpsToken', { token: ta }).data.token;
+  assert.match(tok, /^slk_[0-9a-f]{64}$/); assert.strictEqual(env.props.OPS_TOKEN, tok);
+  cfKey = tok; // نُسخ إلى Cloudflare
+  assert.ok(!JSON.stringify(env.sheet('السجل').data).includes(tok));
+  assert.strictEqual(env.api('adminOpsStatus', { token: ta }).data.ok, true);
+  // عليه مبلغ: مخالصة تلقائية لدورة قصيرة + إيميل للمحاسب فيه المبلغ
+  owe['owe@x.com'] = 2000;
+  env.mails.length = 0;
+  const t1 = login(env, 'owe@x.com');
+  const r1 = env.api('submitRequest', { token: t1, data: form() }).data;
+  const call = env.ops.calls[env.ops.calls.length - 1];
+  assert.deepStrictEqual(JSON.parse(call.o.payload), { emails: ['owe@x.com', 'sara.platform@x.com'], phones: ['0501234567'] });
+  let g = env.api('adminGet', { token: ta, id: r1.id }).data;
+  assert.strictEqual(g.clearance, 'بانتظار المالية'); assert.strictEqual(g.due, 2000);
+  assert.strictEqual(g.ops.orders[0].remaining, 2000); assert.strictEqual(g.ops.orders[0].program, 'إدارة السلوك التنظيمي — ممارس');
+  const fin = env.mails.find(m => m.to === 'raljalajil@sulukera.com');
+  assert.ok(fin && /2,000/.test(fin.htmlBody) && /OBM-000001/.test(fin.htmlBody), 'finance mail has amounts');
+  assert.strictEqual(env.api('adminList', { token: ta }).data.find(x => x.id === r1.id).due, 2000);
+  // الاعتماد قبل المخالصة ← محفوظة لا تُرسل
+  const num = env.api('adminReserveNumber', { token: ta, id: r1.id }).data;
+  env.mails.length = 0;
+  assert.match(env.api('adminApprove', { token: ta, data: { id: r1.id, certNo: num.certNo, pdf: PDF, start: '2026-01-01', end: '2026-11-20' } }).data, /تلقائياً/);
+  assert.ok(!env.mails.some(m => m.to === 'owe@x.com' && /مبارك/.test(m.subject)), 'not sent before clearance');
+  // مسدد: لا مخالصة
+  const t2 = login(env, 'paid@x.com');
+  const r2 = env.api('submitRequest', { token: t2, data: form({ platformEmail: 'p2@x.com' }) }).data;
+  g = env.api('adminGet', { token: ta, id: r2.id }).data;
+  assert.strictEqual(g.clearance, ''); assert.strictEqual(g.due, 0); assert.strictEqual(g.ops.found, false);
+  // فتح الطلب لا يغيّر «آخر إجراء» (التذكير)
+  const row = () => env.sheet('الطلبات').data.find(x => x.indexOf(r2.id) >= 0);
+  const la = env.sheet('الطلبات').data[0].indexOf('آخر إجراء');
+  row()[la] = '2026-01-05 09:00';
+  [...env.cache.keys()].filter(k => k.startsWith('ops:')).forEach(k => env.cache.delete(k));
+  env.api('adminGet', { token: ta, id: r2.id });
+  assert.strictEqual(row()[la], '2026-01-05 09:00');
+  // تغيّر الحال (صار عليه مبلغ) ← الفحص الجماعي يحوّله
+  owe['paid@x.com'] = 500; [...env.cache.keys()].filter(k => k.startsWith('ops:')).forEach(k => env.cache.delete(k));
+  const sc = env.api('adminOpsScan', { token: ta });
+  assert.strictEqual(sc.ok, true, sc.error); assert.match(sc.data, /حُوّل للمخالصة تلقائياً 1/);
+  assert.strictEqual(env.api('adminGet', { token: ta, id: r2.id }).data.clearance, 'بانتظار المالية');
+  // المحاسب اختار «لا تحتاج مخالصة» ← لا يُعاد تحويله
+  assert.strictEqual(env.api('adminClearance', { token: ta, id: r2.id, data: { outcome: 'none' } }).ok, true);
+  [...env.cache.keys()].filter(k => k.startsWith('ops:')).forEach(k => env.cache.delete(k)); env.api('adminOpsScan', { token: ta });
+  assert.strictEqual(env.api('adminGet', { token: ta, id: r2.id }).data.clearance, 'لا تحتاج مخالصة');
+  // مركز العمليات لا يرد: الطلب يُقبل، ويظهر «تعذّر»
+  down = true; [...env.cache.keys()].filter(k => k.startsWith('ops:')).forEach(k => env.cache.delete(k));
+  const t3 = login(env, 'down@x.com');
+  const r3 = env.api('submitRequest', { token: t3, data: form({ platformEmail: 'p3@x.com' }) });
+  assert.strictEqual(r3.ok, true, r3.error);
+  g = env.api('adminGet', { token: ta, id: r3.data.id }).data;
+  assert.strictEqual(g.clearance, ''); assert.match(g.ops.error, /تعذّر/);
+  // مفتاح غير مطابق
+  down = false; env.props.OPS_TOKEN = 'wrong'; [...env.cache.keys()].filter(k => k.startsWith('ops:')).forEach(k => env.cache.delete(k));
+  assert.match(env.api('adminOpsStatus', { token: ta }).data.error, /غير مطابق/);
+});
+
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));

@@ -249,3 +249,9 @@ footer img { height: 34px; display: block; }
 .st-row select { flex: 1 1 320px; min-width: 0; }
 .st-row button { padding: 8px 14px; }
 .mtab td, .mtab th { white-space: nowrap; } .mtab td:nth-child(3) { white-space: normal; }
+/* مركز العمليات: حالة السداد */
+.p-due { background: var(--err-bg, #FDECEC); color: var(--err, #B42318); }
+.opsbox { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line, #E3E8F2); border-radius: 10px; }
+.opsbox.owe { border-color: var(--err, #B42318); background: var(--err-bg, #FDECEC); }
+.opsbox table { margin-top: 8px; font-size: 13px; }
+.opsbox td:not(:first-child), .opsbox th { white-space: nowrap; }

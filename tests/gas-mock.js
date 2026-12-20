@@ -36,6 +36,7 @@ function makeSheet(name) {
 }
 
 function createEnv(opts = {}) {
+  const ops = { calls: [] };
   const props = {}, cache = new Map(), files = {}, mails = [], spreadsheets = {}, shared = {}, docs = {};
   const site = opts.coursesJson || JSON.stringify([
     { id: 'persuasion-influence', nameAr: 'فن الإقناع والتأثير', name: 'The Art of Persuasion and Influence', type: 'short', active: true },
@@ -117,6 +118,12 @@ function createEnv(opts = {}) {
       sendEmail: (to, subject, body, o) => mails.push(Object.assign({ via: 'GmailApp', to, subject }, o)),
     },
     UrlFetchApp: { fetch: (url, o) => {
+      if (/certificates-finance/.test(url)) { // مركز العمليات (Oper)
+        ops.calls.push({ url, o });
+        const r = opts.ops ? opts.ops(JSON.parse(o.payload || '{}'), o.headers || {}) : { code: 404, body: { error: 'x' } };
+        if (r === 'throw') throw new Error('DNS error');
+        return { getResponseCode: () => r.code || 200, getContentText: () => JSON.stringify(r.body) };
+      }
       if (/upload\/drive\/v3\/files/.test(url)) { // تحويل HTML ← مستند Google Docs (المخالصة)
         const raw = Buffer.from((o.payload || []).map(b => b & 255)).toString('utf8');
         const html = raw.slice(raw.indexOf('<html>'), raw.lastIndexOf('</html>') + 7);
@@ -184,7 +191,7 @@ function createEnv(opts = {}) {
     const out = ctx.doPost({ postData: { contents: JSON.stringify(Object.assign({ action }, body)) } });
     return JSON.parse(out.content);
   };
-  return { ctx, props, cache, files, mails, spreadsheets, shared, docs, api, sheet: n => spreadsheets[props.SHEET_ID].getSheetByName(n) };
+  return { ctx, ops, props, cache, files, mails, spreadsheets, shared, docs, api, sheet: n => spreadsheets[props.SHEET_ID].getSheetByName(n) };
 }
 
 module.exports = { createEnv };
