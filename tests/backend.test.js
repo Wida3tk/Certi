@@ -534,7 +534,7 @@ test('طلب قائم قبل تفعيل المخالصة لبرنامجه يُع
   const list = JSON.parse(JSON.stringify(env.ctx.courses_())); list.find(c => c.id === 'persuasion-influence').clearance = true;
   env.ctx.CacheService.getScriptCache().put('courses', JSON.stringify(list), 600);
   assert.strictEqual(env.api('adminGet', { token: ta, id }).data.clearance, 'بانتظار المالية');
-  assert.strictEqual(env.api('getMyData', { token: t }).data.requests[0].clearance, 'بانتظار المالية');
+  assert.strictEqual(env.api('getMyData', { token: t }).data.requests[0].clearance, '', 'trainee sees no finance stage');
   assert.strictEqual(env.api('adminClearance', { token: ta, id, data: { outcome: 'due' } }).ok, true);
 });
 
@@ -824,12 +824,12 @@ test('منع التكرار: رسالة واضحة بالتاريخ والحال
   assert.strictEqual(mine.courseId, 'persuasion-influence'); assert.match(mine.blockReason, /قيد المراجعة/);
   // QBA: اعتماد قبل المخالصة ← معتمدة بانتظار المخالصة ← طلب جديد ممنوع
   const id = env.api('submitRequest', { token: t, data: form({ courseIds: ['qba'] }) }).data.id;
-  assert.match(env.api('submitRequest', { token: t, data: form({ courseIds: ['qba'] }) }).error, /المخالصة المالية/);
+  assert.match(env.api('submitRequest', { token: t, data: form({ courseIds: ['qba'] }) }).error, /قيد المراجعة/);
   const num = env.api('adminReserveNumber', { token: ta, id }).data;
   env.api('adminApprove', { token: ta, data: { id, certNo: num.certNo, pdf: PDF, start: '2026-01-01', end: '2026-02-01' } });
   assert.strictEqual(env.api('adminGet', { token: ta, id }).data.status, 'معتمدة بانتظار المخالصة');
   e = env.api('submitRequest', { token: t, data: form({ courseIds: ['qba'] }) }).error;
-  assert.ok(e && /معتمدة/.test(e), 'HELD blocks duplicates: ' + e);
+  assert.ok(e && /قيد المراجعة/.test(e), 'HELD (finance stage) blocks duplicates without payment talk: ' + e);
 });
 
 test('قائمة المشرفين: إضافة وتعديل وحذف، بلا تكرار للبريد، وللفريق فقط', () => {
@@ -978,6 +978,11 @@ test('مركز العمليات: عليه مبلغ ← شارة + مخالصة �
   env.mails.length = 0;
   assert.match(env.api('adminApprove', { token: ta, data: { id: r1.id, certNo: num.certNo, pdf: PDF, start: '2026-01-01', end: '2026-11-20' } }).data, /تلقائياً/);
   assert.ok(!env.mails.some(m => m.to === 'owe@x.com' && /مبارك/.test(m.subject)), 'not sent before clearance');
+  // المتدرب لا يرى شيئاً عن السداد: «بانتظار المراجعة» بلا مخالصة، ولا ذكر للمالية في أي إيميل له
+  const seen = env.api('getMyData', { token: t1 }).data.requests.find(x => x.id === r1.id);
+  assert.strictEqual(seen.status, 'بانتظار المراجعة'); assert.strictEqual(seen.clearance, '');
+  assert.ok(!/مالي|سداد|مبلغ/.test(seen.blockReason), seen.blockReason);
+  assert.ok(!env.mails.some(m => m.to === 'owe@x.com' && /مالي|سداد|مبلغ|مخالصة/.test(m.htmlBody)), 'no payment talk to trainee');
   // مسدد: لا مخالصة
   const t2 = login(env, 'paid@x.com');
   const r2 = env.api('submitRequest', { token: t2, data: form({ platformEmail: 'p2@x.com' }) }).data;

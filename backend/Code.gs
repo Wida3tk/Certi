@@ -447,19 +447,19 @@ function getMyData(token) {
     survey: CONFIG.SURVEY,
     surveyComment: CONFIG.SURVEY_COMMENT,
     issueDays: CONFIG.ISSUE_DAYS, issueDaysPrograms: CONFIG.ISSUE_DAYS_PROGRAMS,
-    requests: mine.map(r => ({
+    requests: mine.map(r => { const clr = clrState_(r), fh = finHidden_(clr); return {
       id: r['رقم الطلب'], course: r['اسم الدورة'], courseId: String(r['معرّف الدورة']), date: String(r['تاريخ الطلب']).slice(0, 10),
       blockReason: ACTIVE_ST_.indexOf(r['الحالة']) >= 0 ? dupReason_(r) : '',
-      status: r['الحالة'], certNo: r['الحالة'] === ST.ISSUED ? r['رقم الشهادة'] : '',
+      status: r['الحالة'] === ST.HELD && fh ? ST.PENDING : r['الحالة'], certNo: r['الحالة'] === ST.ISSUED ? r['رقم الشهادة'] : '',
       issued: r['تاريخ الإصدار'],
       note: r['الحالة'] === ST.REJECTED ? r['ملاحظات'] : '',
-      clearance: clrState_(r), clearanceFile: !!r['ملف المخالصة'],
+      clearance: fh ? '' : clr, clearanceFile: !!r['ملف المخالصة'],
       nameEn: r['الاسم بالإنجليزي'], nameChange: r['تعديل الاسم'] || '', sup: r['معرّف الدورة'] === SUP.ID,
       hold: r['الحالة'] === ST.PENDING ? (r['بانتظار بيانات'] || '') : '',
       projectNote: r['المشروع'] === PROJECT.NOT && ACTIVE_ST_.indexOf(r['الحالة']) >= 0 && r['الحالة'] !== ST.ISSUED ? PROJECT.NOTE : '',
       nameChangeTo: (jsonOr_(r['بيانات تعديل الاسم'], {}) || {}).nameEn || '',
       nameChangeNote: r['تعديل الاسم'] === NC.REJECTED ? ((jsonOr_(r['بيانات تعديل الاسم'], {}) || {}).reason || '') : '',
-    })).reverse(),
+    }; }).reverse(),
   };
 }
 
@@ -471,16 +471,18 @@ function titleName_(s) {
   return clean_(s).toLowerCase().replace(/(^|[\s\-'.])([a-z\u00E0-\u024F])/g, (m, p, c) => p + c.toUpperCase());
 }
 
+/** قرار مريم (2026-12-20): لا يرى المتدرب شيئاً عن السداد — مرحلتا المالية تظهران له «قيد المراجعة» (الفريق يتواصل معه بالواتساب) */
+const finHidden_ = c => c === CLR.FINANCE || c === CLR.DUE;
 /** حالات تمنع طلباً جديداً لنفس الدورة بنفس البريد */
 const ACTIVE_ST_ = ['بانتظار المراجعة', 'صادرة', 'معتمدة بانتظار المخالصة'];
 /** وصف واضح للمتدرب لحالة طلبه السابق (التاريخ + ما ينتظره) */
 function dupReason_(r) {
   const d = arDate_(String(r['تاريخ الطلب']).slice(0, 10));
   if (r['الحالة'] === ST.ISSUED) return 'شهادتها صادرة لك مسبقاً، تجدها في «شهاداتي»';
-  if (r['الحالة'] === ST.HELD) return 'شهادتها معتمدة، وتُرسل لك فور توقيعك المخالصة المالية من «شهاداتي»';
   const c = clrState_(r);
+  if (r['الحالة'] === ST.HELD && !finHidden_(c)) return 'شهادتها معتمدة، وتُرسل لك فور توقيعك المخالصة المالية من «شهاداتي»';
   const st = r['بانتظار بيانات'] ? 'بانتظار بيانات منك (راجع بريدك)' : c === CLR.SIGN ? 'بانتظار توقيعك للمخالصة المالية من «شهاداتي»'
-    : (c === CLR.FINANCE || c === CLR.DUE) ? 'قيد إجراءات المخالصة المالية' : 'قيد المراجعة، وتُصدر الشهادات خلال ' + CONFIG.ISSUE_DAYS;
+    : 'قيد المراجعة، وتُصدر الشهادات خلال ' + CONFIG.ISSUE_DAYS;
   return 'لديك طلب لها منذ ' + d + '، وهو ' + st;
 }
 /** طلب شهادة لدورة أو أكثر في نموذج واحد. كل دورة = طلب مستقل يُراجَع ويُعتمد أو يُرفض وحده، وتجمعها «رقم المجموعة» */
