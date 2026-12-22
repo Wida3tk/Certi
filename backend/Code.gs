@@ -30,7 +30,7 @@ const DEFAULTS = {
   APP_URL: 'https://certificates.sulukera.com/',
   // شيت «رضا العملاء | البرنامج التدريبي (الردود)» — يُقرأ للعرض فقط في «📊 المتابعة» (يجب مشاركته مع care@ كعارض)
   PROGRAM_SAT_SHEET: '1BIUV9SEFUbuDR8hi_8mGZObYXcXj91rBtebcv-PHx30',
-  // مركز العمليات (Oper، ops.sulukera.com): رابط قراءة فقط لحالة السداد. المفتاح في Script Properties (OPS_TOKEN)
+  // مركز العمليات (Oper، ops.sulukera.com): حالة السداد (قراءة)، والشهادات الصادرة (إرسال، certificates-issued). المفتاح في Script Properties (OPS_TOKEN)
   // ويُنسخ لـ Cloudflare كسر باسم SULUKERA_CERTIFICATES_INTEGRATION_TOKEN
   OPS_URL: 'https://ops.sulukera.com/api/integrations/certificates-finance',
 };
@@ -168,7 +168,7 @@ function prop_(k) {
   return v;
 }
 // ذاكرة داخل الطلب الواحد: الشيت يُفتح مرة، وكل تبويب يُقرأ مرة (تُمسح عند أي كتابة)
-const MEMO_ = { ss: null, sheets: {}, rows: {}, head: {} };
+const MEMO_ = { ss: null, sheets: {}, rows: {}, head: {}, certs: { ids: [], gone: [] } };
 function ss_() { return MEMO_.ss || (MEMO_.ss = SpreadsheetApp.openById(prop_('SHEET_ID'))); }
 function sheet_(name) { return MEMO_.sheets[name] || (MEMO_.sheets[name] = ss_().getSheetByName(name)); }
 function dirty_(name) { delete MEMO_.rows[name]; delete MEMO_.head[name]; }
@@ -235,6 +235,7 @@ function setCells_(name, target, obj) {
   try { writeCells_(name, target, obj); } finally { lock.releaseLock(); }
 }
 function writeCells_(name, target, obj) {
+  if (name === TABS.REQ && typeof target === 'object' && [ST.ISSUED, ST.REVOKED].indexOf(obj['الحالة']) >= 0) MEMO_.certs.ids.push(String(target['رقم الطلب'])); // يُبلَّغ مركز العمليات بعد الإجراء
   const sh = sheet_(name);
   let head = MEMO_.head[name] || sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
   const row = typeof target === 'object' ? reqRow_(sh, head, target) : target;
@@ -1294,6 +1295,7 @@ function adminDelete(token, ids) {
     const sh = sheet_(TABS.REQ);
     hit.map(r => r._row).sort((a, b) => b - a).forEach(row => sh.deleteRow(row)); // من الأسفل حتى لا تتغير أرقام الصفوف
     dirty_(TABS.REQ);
+    hit.forEach(r => { if (r['رقم الشهادة']) MEMO_.certs.gone.push(r['رقم الشهادة']); });
     log_(by, 'حذف طلبات', '', hit.length + ': ' + hit.map(r => r['رقم الطلب'] + (r['رقم الشهادة'] ? ' (' + r['رقم الشهادة'] + ')' : '')).join('، ').slice(0, 280));
     return 'حُذف ' + hit.length + ' طلب، ونُقلت نسخة منها إلى تبويب «المحذوفة» في الشيت.';
   } finally { lock.releaseLock(); }
@@ -1348,6 +1350,7 @@ function overdue_() {
 function sendReminders(force) {
   memoReset_();
   if (!force) { try { retryCertMails_(); memoReset_(); } catch (e) { console.error('retry mails: ' + e); } }
+  if (!force) { try { opsCertsAll_(); } catch (e) { console.error('ops certs: ' + e); } }
   const wd = Number(Utilities.formatDate(new Date(), tz_(), 'u')); // 1=الاثنين ... 5=الجمعة 6=السبت 7=الأحد
   if (!force && (wd === 5 || wd === 6)) return 0;
   if (!force) { try { opsScan_('النظام', 150); memoReset_(); } catch (e) { console.error('ops scan: ' + e); } }
@@ -1642,6 +1645,45 @@ function adminOpsScan(token) {
   if (o.off) throw new Error('الربط مع مركز العمليات غير مفعّل بعد. فعّليه من «📊 المتابعة» ← الربط مع مركز العمليات.');
   return 'فُحص ' + o.checked + ' طلباً مفتوحاً: عليه مبلغ ' + o.due + '، وحُوّل للمخالصة تلقائياً ' + o.started + '.' +
     (o.errors ? ' تعذّرت قراءة ' + o.errors + '.' : '') + (o.left ? ' بقي ' + o.left + '، أعيدي الضغط لإكمالها.' : '');
+}
+/* ===== الشهادات الصادرة ← مركز العمليات: يظهر العميل هناك «متخرج · تم إصدار الشهادة» =====
+ * بعد كل إصدار أو إلغاء أو حذف تُرسل الشهادة المتغيرة وحدها، وكل صباح تُرسل القائمة كاملة فتُصلح أي إرسال تعذّر
+ * وتربط من سُجّل في العمليات بعد صدور شهادته. شهادات الإشراف لا تُرسل (ليست تخرجاً من برنامج). */
+function opsCert_(r) {
+  const c = courseById_(r['معرّف الدورة']), ops = c && c.ops;
+  return { certNo: r['رقم الشهادة'], emails: [r['البريد'], r['البريد في المنصة']].map(cleanEmail_).filter(isEmail_),
+    phones: [String(r['الجوال'] || '').replace(/\D/g, '')].filter(String), course: r['اسم الدورة'], program: ops ? ops.program : '', track: ops ? ops.track : '',
+    names: ops ? [] : [r['اسم الدورة']].concat(c ? [c.nameAr].concat(c.aliases) : []), issuedAt: String(r['تاريخ الإصدار']).slice(0, 10) };
+}
+const opsCertOk_ = r => r['الحالة'] === ST.ISSUED && !!r['رقم الشهادة'] && r['معرّف الدورة'] !== SUP.ID;
+function opsCertsSend_(payload) {
+  const r = UrlFetchApp.fetch(String(setting_('OPS_URL')).replace('certificates-finance', 'certificates-issued'), { method: 'post', contentType: 'application/json',
+    muteHttpExceptions: true, headers: { 'x-sulukera-integration-token': opsToken_() }, payload: JSON.stringify(payload) });
+  if (r.getResponseCode() !== 200) throw new Error('تعذّر إرسال الشهادات إلى مركز العمليات (' + r.getResponseCode() + ').');
+  return jsonOr_(r.getContentText(), {}) || {};
+}
+/** بعد الإجراء: لا يُعطّل الإصدار إن تعذّر، ومزامنة الصباح تعوّضه */
+function opsCertsChanged_() {
+  const ch = MEMO_.certs;
+  if (!ch || !(ch.ids.length + ch.gone.length)) return;
+  MEMO_.certs = { ids: [], gone: [] };
+  if (!opsToken_()) return;
+  try {
+    const rows = rows_(TABS.REQ).filter(r => ch.ids.indexOf(String(r['رقم الطلب'])) >= 0 && r['رقم الشهادة'] && r['معرّف الدورة'] !== SUP.ID);
+    const certificates = rows.filter(opsCertOk_).map(opsCert_), removed = rows.filter(r => !opsCertOk_(r)).map(r => r['رقم الشهادة']).concat(ch.gone);
+    if (certificates.length || removed.length) opsCertsSend_({ certificates: certificates, removed: removed });
+  } catch (e) { console.error('ops certs: ' + e); }
+}
+function opsCertsAll_() {
+  if (!opsToken_()) return null;
+  const all = rows_(TABS.REQ).filter(opsCertOk_).map(opsCert_);
+  return all.length ? opsCertsSend_({ full: true, certificates: all }) : { received: 0, linked: 0 };
+}
+function adminOpsCerts(token) {
+  admin_(token);
+  const o = opsCertsAll_();
+  if (!o) throw new Error('الربط مع مركز العمليات غير مفعّل بعد.');
+  return 'أُرسلت ' + o.received + ' شهادة صادرة، منها ' + o.linked + ' لعملاء موجودين في مركز العمليات.';
 }
 /** حالة الربط + تجربة اتصال */
 function adminOpsStatus(token) {
@@ -2030,6 +2072,7 @@ const ACTIONS = {
   adminRemindNow: b => adminRemindNow(b.token),
   adminOpsScan: b => adminOpsScan(b.token),
   adminOpsStatus: b => adminOpsStatus(b.token),
+  adminOpsCerts: b => adminOpsCerts(b.token),
   adminOpsToken: b => adminOpsToken(b.token),
   adminCourses: b => (admin_(b.token), courses_()),
   adminNameChangeReject: b => adminNameChangeReject(b.token, b.id, b.reason),
@@ -2058,7 +2101,7 @@ function ensureSetup_() {
   finally { lock.releaseLock(); }
 }
 
-function memoReset_() { MEMO_.ss = null; MEMO_.sheets = {}; MEMO_.rows = {}; MEMO_.head = {}; }
+function memoReset_() { MEMO_.certs = { ids: [], gone: [] }; MEMO_.ss = null; MEMO_.sheets = {}; MEMO_.rows = {}; MEMO_.head = {}; }
 
 function doPost(e) {
   memoReset_();
@@ -2075,7 +2118,10 @@ function doPost(e) {
   } catch (err) {
     console.error(body.action + ': ' + (err && err.stack || err));
     return json_({ ok: false, error: String(err && err.message || err) });
-  } finally { if (lock) lock.releaseLock(); }
+  } finally {
+    if (lock) lock.releaseLock();
+    opsCertsChanged_();
+  }
 }
 
 /** GET يرجع حالة فقط (للتأكد أن النشر يعمل) */

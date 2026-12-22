@@ -836,7 +836,12 @@ async function loadOpsLink() {
     (!st.on ? '<p>غير مفعّل بعد. عند تفعيله: كل طلب عليه مبلغ في مركز العمليات تظهر عليه شارة «💰 عليه مبلغ» ويتحوّل للمخالصة المالية تلقائياً.</p>' + steps
       : st.ok ? '<p><span class="pill p-ok">✓ متصل</span> <span class="hint">' + (st.since ? 'المفتاح من ' + esc(st.since) + '. ' : '') + 'يُفحص كل طلب جديد، وكل الطلبات المفتوحة صباح كل يوم عمل.</span></p>'
       : '<p><span class="pill p-wait">⚠ ' + esc(st.error) + '</span></p>' + steps) +
-    '<div class="actions" style="margin-top:6px"><button class="ghost" id="bOpsKey">' + (st.on ? 'توليد مفتاح جديد' : 'توليد مفتاح') + '</button></div><div id="opsKeyOut"></div>';
+    '<div class="actions" style="margin-top:6px"><button class="ghost" id="bOpsKey">' + (st.on ? 'توليد مفتاح جديد' : 'توليد مفتاح') + '</button>' + (st.ok ? '<button class="ghost" id="bOpsCerts" title="يظهر المتدرب «متخرج» في مركز العمليات. تتم تلقائياً مع كل إصدار وكل صباح">مزامنة الشهادات الصادرة</button>' : '') + '</div><div class="hint" id="opsCertsOut"></div><div id="opsKeyOut"></div>';
+  if ($('bOpsCerts')) $('bOpsCerts').onclick = async () => {
+    const b = $('bOpsCerts'); busy(b, true);
+    try { $('opsCertsOut').textContent = await api('adminOpsCerts', { token: SESSION.token }); } catch (e) { $('opsCertsOut').textContent = e.message; }
+    busy(b, false);
+  };
   $('bOpsKey').onclick = async () => {
     if (st.on && !confirm('المفتاح الجديد يُلغي القديم، ويتوقف الربط إلى أن تضعيه في Cloudflare. متابعة؟')) return;
     const b = $('bOpsKey'); busy(b, true);

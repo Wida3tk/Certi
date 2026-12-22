@@ -1129,4 +1129,28 @@ test('تاريخ البدء المقترح من مركز العمليات: مؤ�
   assert.strictEqual(sug('eth', [o('1. التعامل مع المعضلات الأخلاقية 2. دورة أخرى', day(8), { program: 'التعليم المستمر' })]).sure, false);
 });
 
+test('الشهادات الصادرة تُبلَّغ لمركز العمليات: إصدار وإلغاء وحذف ومزامنة كاملة، وتعذّر الإرسال لا يُعطّل الإصدار', () => {
+  const opts = { ops: () => ({ code: 200, body: { found: false, orders: [], remaining: 0 } }), coursesJson: JSON.stringify([
+    { id: 'abat', nameAr: 'شهادة أخصائي ABAT', name: 'ABAT', type: 'short', active: true, ops: { program: 'تحليل السلوك التطبيقي', track: 'ABAT' } }]) };
+  const env = fresh(opts), ta = adminLogin(env, ADMIN), certs = env.ops.certs;
+  const issue = email => { const id = apply(env, email, { courseId: 'abat' }), num = env.api('adminReserveNumber', { token: ta, id }).data;
+    const r = env.api('adminApprove', { token: ta, data: { id, certNo: num.certNo, pdf: PDF, start: '2026-09-01', end: '2026-09-20' } }); assert.strictEqual(r.ok, true, r.error); return { id, no: num.certNo }; };
+  const a = issue('a@x.com'); assert.strictEqual(certs.length, 0, 'الربط غير مفعّل');
+  assert.match(env.api('adminOpsCerts', { token: ta }).error, /غير مفعّل/);
+  env.props.OPS_TOKEN = 't';
+  const b = issue('b@x.com'); assert.strictEqual(certs.length, 1);
+  assert.strictEqual(certs[0].headers['x-sulukera-integration-token'], 't');
+  const c = certs[0].body.certificates[0];
+  assert.strictEqual(c.certNo, b.no); assert.ok(c.emails.includes('b@x.com')); assert.strictEqual(c.track, 'ABAT'); assert.match(c.issuedAt, /^\d{4}-\d{2}-\d{2}$/);
+  assert.match(env.api('adminOpsCerts', { token: ta }).data, /أُرسلت 2 شهادة/);
+  assert.strictEqual(certs[1].body.full, true); assert.deepStrictEqual(certs[1].body.certificates.map(x => x.certNo).sort(), [a.no, b.no]);
+  assert.ok(env.api('adminRevoke', { token: ta, id: b.id, reason: 'خطأ' }).ok);
+  assert.deepStrictEqual(certs[2].body, { certificates: [], removed: [b.no] });
+  assert.ok(env.api('adminDelete', { token: ta, ids: [a.id] }).ok);
+  assert.deepStrictEqual(certs[3].body, { certificates: [], removed: [a.no] });
+  apply(env, 'c@x.com', { courseId: 'abat' }); assert.strictEqual(certs.length, 4, 'التقديم وحده لا يُبلَّغ');
+  opts.opsCerts = 'throw'; issue('d@x.com'); assert.strictEqual(certs.length, 5);
+  assert.ok(!env.api('adminOpsCerts', { token: login(env, 'x@x.com') }).ok);
+});
+
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));

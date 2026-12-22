@@ -36,7 +36,7 @@ function makeSheet(name) {
 }
 
 function createEnv(opts = {}) {
-  const ops = { calls: [] }, locks = { held: 0 };
+  const ops = { calls: [], certs: [] }, locks = { held: 0 };
   const props = {}, cache = new Map(), files = {}, mails = [], spreadsheets = {}, shared = {}, docs = {};
   const site = opts.coursesJson || JSON.stringify([
     { id: 'persuasion-influence', nameAr: 'فن الإقناع والتأثير', name: 'The Art of Persuasion and Influence', type: 'short', active: true },
@@ -123,6 +123,11 @@ function createEnv(opts = {}) {
         const r = opts.ops ? opts.ops(JSON.parse(o.payload || '{}'), o.headers || {}) : { code: 404, body: { error: 'x' } };
         if (r === 'throw') throw new Error('DNS error');
         return { getResponseCode: () => r.code || 200, getContentText: () => JSON.stringify(r.body) };
+      }
+      if (/certificates-issued/.test(url)) { // مركز العمليات: الشهادات الصادرة
+        const body = JSON.parse(o.payload); ops.certs.push({ body, headers: o.headers });
+        if (opts.opsCerts === 'throw') throw new Error('DNS error');
+        return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ ok: true, received: body.certificates.length, linked: body.certificates.length }) };
       }
       if (/upload\/drive\/v3\/files/.test(url)) { // تحويل HTML ← مستند Google Docs (المخالصة)
         const raw = Buffer.from((o.payload || []).map(b => b & 255)).toString('utf8');
