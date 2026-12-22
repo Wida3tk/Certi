@@ -605,8 +605,8 @@ function renderDash(d) {
     '</table></div>') + '</div>';
 
   $('aDash').innerHTML = '<div class="dash-head"><span class="hint">آخر تحديث: ' + esc(d.generated) + ' · إجمالي الطلبات: ' + d.total + '</span><button class="ghost" id="bDashRef">تحديث</button></div>' +
-    '<div class="card" id="opsLink"><h3>الربط مع مركز العمليات</h3><p class="hint">جارٍ الفحص…</p></div>' + tiles + monthly + psCard + weekChart + '<div class="grid2 dash-grid">' + overdue + courses + '</div><div class="grid2 dash-grid">' + survey + team + '</div>' + act;
-  loadOpsLink();
+    '<div class="card" id="opsLink"><h3>الربط مع مركز العمليات</h3><p class="hint">جارٍ الفحص…</p></div><div class="card" id="backup"></div>' + tiles + monthly + psCard + weekChart + '<div class="grid2 dash-grid">' + overdue + courses + '</div><div class="grid2 dash-grid">' + survey + team + '</div>' + act;
+  loadOpsLink(); loadBackup();
   $('bDashRef').onclick = () => { const b = $('bDashRef'); busy(b, true); loadDash().finally(() => busy(b, false)); };
 }
 
@@ -823,6 +823,32 @@ $('stDel').onclick = async () => {
 };
 
 /* ---------- الربط مع مركز العمليات (Oper) ---------- */
+async function loadBackup() {
+  const box = $('backup'); if (!box) return;
+  const head = '<h3>النسخ الاحتياطي اليومي</h3>';
+  let st;
+  try { st = await api('adminBackupStatus', { token: SESSION.token }); } catch (e) { box.innerHTML = head + '<p class="hint">' + esc(e.message) + '</p>'; return; }
+  const l = st.last, when = x => x ? '<span dir="ltr">' + esc(x) + '</span>' : 'لا توجد بعد';
+  box.innerHTML = head + '<p class="hint">كل ليلة تُحفظ نسخة من الشهادات والعمليات في مجلد خاص بحساب care@ في Google Drive، ويُحتفظ بآخر ' + st.days + ' يوماً.</p>' +
+    '<p>آخر نسخة للشهادات: ' + when(l && l.sheet) + '<br>آخر نسخة للعمليات: ' + when(l && l.ops) + '</p>' +
+    (l && l.errors && l.errors.length ? '<p><span class="pill p-wait">⚠ ' + esc(l.errors.join(' ')) + '</span></p>' : '') +
+    '<div class="actions"><button class="ghost" id="bBakKey">' + (st.on ? 'توليد مفتاح جديد' : 'توليد مفتاح النسخ') + '</button>' + (st.on ? '<button class="ghost" id="bBakNow">نسخة الآن</button>' : '') + '</div><div id="bakOut" class="hint"></div>';
+  $('bBakKey').onclick = async () => {
+    if (st.on && !confirm('المفتاح الجديد يُلغي القديم، وتتوقف نسخ العمليات إلى أن تضعيه في Cloudflare. متابعة؟')) return;
+    const b = $('bBakKey'); busy(b, true);
+    try {
+      const k = await api('adminBackupToken', { token: SESSION.token });
+      await loadBackup();
+      $('bakOut').innerHTML = '<div class="tag" style="margin-top:8px">انسخيه الآن (لن يظهر مرة أخرى) إلى Cloudflare ← <b dir="ltr">sulukera-operations</b> ← Settings ← Variables and Secrets ← Add، النوع <b>Secret</b>، والاسم <b dir="ltr">SULUKERA_BACKUP_TOKEN</b> ← Deploy. ثم اضغطي «نسخة الآن».<div style="display:flex;gap:8px;margin-top:6px"><input id="bakKeyVal" dir="ltr" readonly value="' + esc(k.token) + '"><button class="ghost" id="bBakCopy">نسخ</button></div></div>';
+      $('bBakCopy').onclick = () => { $('bakKeyVal').select(); try { navigator.clipboard.writeText(k.token); } catch (e) { document.execCommand('copy'); } $('bBakCopy').textContent = 'نُسخ ✓'; };
+    } catch (e) { alert(e.message); busy(b, false); }
+  };
+  if ($('bBakNow')) $('bBakNow').onclick = async () => {
+    const b = $('bBakNow'); busy(b, true); $('bakOut').textContent = 'جارٍ النسخ، قد يستغرق دقيقة أو دقيقتين…';
+    let m; try { m = await api('adminBackupNow', { token: SESSION.token }); } catch (e) { m = e.message; }
+    await loadBackup(); $('bakOut').textContent = m;
+  };
+}
 async function loadOpsLink() {
   const box = $('opsLink'); if (!box) return;
   let st;

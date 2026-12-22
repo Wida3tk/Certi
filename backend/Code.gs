@@ -33,6 +33,9 @@ const DEFAULTS = {
   // مركز العمليات (Oper، ops.sulukera.com): حالة السداد (قراءة)، والشهادات الصادرة (إرسال، certificates-issued). المفتاح في Script Properties (OPS_TOKEN)
   // ويُنسخ لـ Cloudflare كسر باسم SULUKERA_CERTIFICATES_INTEGRATION_TOKEN
   OPS_URL: 'https://ops.sulukera.com/api/integrations/certificates-finance',
+  // النسخ الاحتياطي اليومي للنظامين (Drive حساب care@، مجلد غير مشارك): من يُنبَّه عند الفشل، وكم يوماً يُحتفظ به
+  BACKUP_ALERT: 'maryam@sulukera.com',
+  BACKUP_DAYS: 30,
 };
 
 const CONFIG = {
@@ -1685,6 +1688,105 @@ function adminOpsCerts(token) {
   if (!o) throw new Error('الربط مع مركز العمليات غير مفعّل بعد.');
   return 'أُرسلت ' + o.received + ' شهادة صادرة، منها ' + o.linked + ' لعملاء موجودين في مركز العمليات.';
 }
+/* ===================== النسخ الاحتياطي اليومي للنظامين =====================
+ * كل ليلة 3 صباحاً: نسخة من شيت الشهادات + ملف مضغوط بكل جداول مركز العمليات (oper-YYYY-MM-DD.json.gz) في مجلد خاص بحساب care@.
+ * المجلد خارج مجلد النظام عمداً: ذاك مشارك مع الفريق. المفتاح (BACKUP_TOKEN) مستقل عن OPS_TOKEN لأنه يفتح كل البيانات.
+ * الاسترجاع: scripts/restore-backup.mjs في مستودع Oper. */
+const BACKUP_ = { SHEET: 'certificates-', OPS: 'oper-' };
+function backupFolder_() {
+  const props = PropertiesService.getScriptProperties(), id = props.getProperty('BACKUP_FOLDER');
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) { } }
+  const f = DriveApp.createFolder('نسخ احتياطية — سلوكيرا (خاص)');
+  props.setProperty('BACKUP_FOLDER', f.getId());
+  return f;
+}
+function backupFetch_(token, body) {
+  let why = '';
+  for (let i = 0; i < 3; i++) { // انقطاع عابر لا يُضيّع نسخة الليلة
+    if (i) Utilities.sleep(2000);
+    try {
+      const r = UrlFetchApp.fetch(String(setting_('OPS_URL')).replace('certificates-finance', 'backup'), { method: 'post', contentType: 'application/json',
+        muteHttpExceptions: true, headers: { 'x-sulukera-integration-token': token }, payload: JSON.stringify(body) });
+      const code = r.getResponseCode();
+      if (code === 200) return JSON.parse(r.getContentText());
+      why = code === 401 || code === 403 ? 'مفتاح النسخ غير موجود أو غير مطابق في Cloudflare' : 'رد مركز العمليات ' + code;
+      if (code === 401 || code === 403) break;
+    } catch (e) { why = 'تعذّر الاتصال بمركز العمليات'; }
+  }
+  throw new Error(why + '.');
+}
+function backupOps_(folder, name) {
+  const token = PropertiesService.getScriptProperties().getProperty('BACKUP_TOKEN');
+  if (!token) throw new Error('مفتاح النسخ لم يُولَّد بعد.');
+  const b = backupFetch_(token, {});
+  if (!b.tables || !b.tables.length) throw new Error('قائمة الجداول فارغة.');
+  let n = 0;
+  b.tables.forEach(t => {
+    t.data = [];
+    for (let after = 0; t.rows && after !== null;) {
+      const p = backupFetch_(token, { table: t.name, after: after });
+      p.rows.forEach(x => t.data.push(x)); after = p.next;
+    }
+    if (t.data.length < t.rows) throw new Error('نسخة ناقصة من جدول ' + t.name + ' (' + t.data.length + ' من ' + t.rows + ').');
+    n += t.data.length;
+  });
+  folder.createFile(Utilities.gzip(Utilities.newBlob(JSON.stringify(b), 'application/json', name), name));
+  return n;
+}
+/** المؤقت الليلي وزر «نسخة الآن». كل نظام على حدة: فشل أحدهما لا يمنع الآخر */
+function backupRun_() {
+  memoReset_();
+  const folder = backupFolder_(), day = Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd'), out = { at: now_(), errors: [] };
+  const sheetName = BACKUP_.SHEET + day, opsName = BACKUP_.OPS + day + '.json.gz', old = [], today = [];
+  const it = folder.getFiles();
+  while (it.hasNext()) {
+    const f = it.next(), m = f.getName().match(/^(certificates-|oper-)(\d{4}-\d{2}-\d{2})/);
+    if (!m) continue; // ملف وضعه أحد هنا: لا يُلمس
+    if (m[2] === day) today.push([m[1], f]); else old.push([m[1], m[2], f]);
+  }
+  const limit = Utilities.formatDate(new Date(Date.now() - (Number(setting_('BACKUP_DAYS')) || 30) * 864e5), tz_(), 'yyyy-MM-dd');
+  const done = kind => { // لا يُحذف القديم إلا بعد نجاح نسخة جديدة من نفس النظام
+    today.filter(x => x[0] === kind).forEach(x => x[1].setTrashed(true));
+    old.filter(x => x[0] === kind && x[1] < limit).forEach(x => x[2].setTrashed(true));
+  };
+  try { DriveApp.getFileById(prop_('SHEET_ID')).makeCopy(sheetName, folder); done(BACKUP_.SHEET); out.sheet = true; }
+  catch (e) { out.errors.push('الشهادات: ' + e.message); }
+  try { out.rows = backupOps_(folder, opsName); done(BACKUP_.OPS); out.ops = true; }
+  catch (e) { out.errors.push('العمليات: ' + e.message); }
+  const props = PropertiesService.getScriptProperties(), last = jsonOr_(props.getProperty('BACKUP_LAST'), {}) || {};
+  props.setProperty('BACKUP_LAST', JSON.stringify({ at: out.at, sheet: out.sheet ? out.at : last.sheet || '', ops: out.ops ? out.at : last.ops || '', rows: out.ops ? out.rows : last.rows || 0, errors: out.errors }));
+  return out;
+}
+function backupNightly() {
+  const o = backupRun_();
+  if (o.errors.length) sendMail_({ to: setting_('BACKUP_ALERT'), subject: '⚠️ لم تكتمل النسخة الاحتياطية اليوم',
+    htmlBody: shell_('لم تكتمل النسخة الاحتياطية', '<ul>' + o.errors.map(x => '<li>' + esc_(x) + '</li>').join('') + '</ul><p>النسخ السابقة محفوظة. جرّبي «نسخة الآن» من لوحة الشهادات ← «📊 المتابعة».</p>') });
+}
+function installBackup_() {
+  if (ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'backupNightly')) return;
+  ScriptApp.newTrigger('backupNightly').timeBased().everyDays(1).atHour(3).inTimezone('Asia/Riyadh').create();
+}
+function adminBackupStatus(token) {
+  admin_(token);
+  const props = PropertiesService.getScriptProperties();
+  return { on: !!props.getProperty('BACKUP_TOKEN'), days: Number(setting_('BACKUP_DAYS')) || 30, last: jsonOr_(props.getProperty('BACKUP_LAST'), null) };
+}
+/** يولّد مفتاح النسخ (يُعرض مرة واحدة لنسخه إلى Cloudflare) ويشغّل المؤقت الليلي */
+function adminBackupToken(token) {
+  const by = admin_(token), t = 'slkb_' + Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  installBackup_();
+  PropertiesService.getScriptProperties().setProperty('BACKUP_TOKEN', t);
+  log_(by, 'توليد مفتاح النسخ الاحتياطي', '', '');
+  return { token: t };
+}
+function adminBackupNow(token) {
+  const by = admin_(token);
+  installBackup_();
+  const o = backupRun_();
+  log_(by, 'نسخة احتياطية', '', o.errors.join(' ') || 'تمت');
+  if (o.errors.length) throw new Error((o.sheet ? 'نُسخت الشهادات فقط. ' : o.ops ? 'نُسخت العمليات فقط. ' : '') + o.errors.join(' '));
+  return 'تمت النسخة: الشهادات، والعمليات (' + o.rows + ' سجل).';
+}
 /** حالة الربط + تجربة اتصال */
 function adminOpsStatus(token) {
   admin_(token);
@@ -2072,6 +2174,9 @@ const ACTIONS = {
   adminRemindNow: b => adminRemindNow(b.token),
   adminOpsScan: b => adminOpsScan(b.token),
   adminOpsStatus: b => adminOpsStatus(b.token),
+  adminBackupStatus: b => adminBackupStatus(b.token),
+  adminBackupToken: b => adminBackupToken(b.token),
+  adminBackupNow: b => adminBackupNow(b.token),
   adminOpsCerts: b => adminOpsCerts(b.token),
   adminOpsToken: b => adminOpsToken(b.token),
   adminCourses: b => (admin_(b.token), courses_()),

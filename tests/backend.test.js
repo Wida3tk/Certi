@@ -1155,4 +1155,40 @@ test('الشهادات الصادرة تُبلَّغ لمركز العمليات
   assert.ok(!env.api('adminOpsCerts', { token: login(env, 'x@x.com') }).ok);
 });
 
+test('النسخ الاحتياطي: نسختان كل ليلة، نسخة ناقصة أو مفتاح خاطئ ← تنبيه ولا يُحذف القديم', () => {
+  let key = null, short = false, flaky = 0;
+  const rows = Array.from({ length: 25 }, (_, i) => ({ id: 'A' + i, name: 'سارة ' + i }));
+  const env = fresh({ backup: (b, t) => {
+    if (t !== key) return { code: 403, body: {} };
+    if (flaky-- > 0) return { code: 500, body: {} };
+    if (!b.table) return { body: { tables: [{ name: 'customers', sql: 'CREATE TABLE customers(id,name)', rows: 25 }, { name: 'staff_sessions', sql: 'x', rows: 0 }], extras: [] } };
+    assert.strictEqual(b.table, 'customers');
+    const p = rows.slice(b.after, b.after + 10); if (short) p.pop();
+    return { body: { rows: p, next: b.after + 10 < 25 ? b.after + 10 : null } };
+  } }), ta = adminLogin(env, ADMIN);
+  const live = () => Object.values(env.files).filter(f => !f.trashed && /^(certificates-|oper-)/.test(f.blob.getName() || '')).map(f => f.blob.getName()).sort();
+  assert.ok(env.api('adminBackupToken', { token: login(env, 'x@x.com') }).error);
+  assert.match(env.api('adminBackupNow', { token: ta }).error, /نُسخت الشهادات فقط.*لم يُولَّد/);
+  const tok = env.api('adminBackupToken', { token: ta }).data.token; assert.notStrictEqual(tok, env.props.OPS_TOKEN);
+  assert.strictEqual(env.triggers.filter(x => x === 'backupNightly').length, 1);
+  assert.match(env.api('adminBackupNow', { token: ta }).error, /Cloudflare/);
+  key = tok; flaky = 2;
+  assert.match(env.api('adminBackupNow', { token: ta }).data, /25 سجل/);
+  assert.strictEqual(env.triggers.filter(x => x === 'backupNightly').length, 1);
+  env.ctx.backupNightly();
+  assert.strictEqual(live().length, 2, 'نسخة اليوم تُستبدل ولا تتكرر');
+  const f = Object.values(env.files).filter(x => !x.trashed && /^oper-/.test(x.blob.getName()))[0];
+  const j = JSON.parse(require('zlib').gunzipSync(Buffer.from(f.blob.getBytes().map(x => x & 255))).toString('utf8'));
+  assert.deepStrictEqual(j.tables[0].data, rows);
+  const folder = f.folder; assert.notStrictEqual(folder, env.props.ROOT_FOLDER); assert.ok(!env.shared[folder], 'المجلد غير مشارك');
+  const put = n => { env.files[n] = { blob: { getName: () => n }, folder, trashed: false }; };
+  put('oper-2020-01-01.json.gz'); put('certificates-2020-01-01'); put('ملف مهم.pdf');
+  const mails = env.mails.length; short = true; env.ctx.backupNightly();
+  assert.strictEqual(env.mails.length, mails + 1); assert.match(env.mails[mails].htmlBody, /ناقصة/);
+  assert.ok(!env.files['oper-2020-01-01.json.gz'].trashed); assert.ok(env.files['certificates-2020-01-01'].trashed); assert.strictEqual(live().filter(n => /^oper/.test(n)).length, 2);
+  short = false; env.ctx.backupNightly();
+  assert.ok(env.files['oper-2020-01-01.json.gz'].trashed); assert.ok(!env.files['ملف مهم.pdf'].trashed);
+  const st = env.api('adminBackupStatus', { token: ta }).data; assert.strictEqual(st.on, true); assert.ok(st.last.ops); assert.ok(!JSON.stringify(st).includes(tok));
+});
+
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));

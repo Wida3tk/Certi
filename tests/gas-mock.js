@@ -36,7 +36,7 @@ function makeSheet(name) {
 }
 
 function createEnv(opts = {}) {
-  const ops = { calls: [], certs: [] }, locks = { held: 0 };
+  const ops = { calls: [], certs: [] }, locks = { held: 0 }, triggers = [];
   const props = {}, cache = new Map(), files = {}, mails = [], spreadsheets = {}, shared = {}, docs = {};
   const site = opts.coursesJson || JSON.stringify([
     { id: 'persuasion-influence', nameAr: 'فن الإقناع والتأثير', name: 'The Art of Persuasion and Influence', type: 'short', active: true },
@@ -79,6 +79,7 @@ function createEnv(opts = {}) {
     return {
       getId: () => id, getUrl: () => 'https://drive/' + id,
       createFolder(n) { return folder(newId('F')); },
+      getFiles() { const l = Object.keys(files).filter(k => files[k].folder === id && !files[k].trashed); return { hasNext: () => l.length > 0, next: () => { const f = files[l.shift()]; return { getName: () => f.blob.getName(), setTrashed(t) { f.trashed = t; } }; } }; },
       addEditor(e) { (shared[id] = shared[id] || []).push(e); },
       createFile(b) { const fid = newId('FILE'); files[fid] = { blob: b, folder: id, trashed: false }; return { getId: () => fid }; },
     };
@@ -103,7 +104,7 @@ function createEnv(opts = {}) {
           const d = docs[id];
           return { getAs: () => blob(Buffer.from('%PDF-1.4\n' + d.text.join('\n')), 'application/pdf', d.name + '.pdf'), setTrashed(t) { d.trashed = t; } };
         }
-        if (!files[id]) { if (/^SS/.test(id)) return { moveTo() {} }; throw new Error('file not found'); }
+        if (!files[id]) { if (/^SS/.test(id)) return { moveTo() {}, makeCopy(n, f) { return f.createFile(blob(Buffer.from('sheet'), 'x', n)); } }; throw new Error('file not found'); }
         const f = files[id];
         return { getName: () => f.blob.getName(), getMimeType: () => f.blob.getMimeType(), getBlob: () => f.blob,
           setTrashed(t) { f.trashed = t; }, moveTo() {} };
@@ -124,6 +125,10 @@ function createEnv(opts = {}) {
         if (r === 'throw') throw new Error('DNS error');
         return { getResponseCode: () => r.code || 200, getContentText: () => JSON.stringify(r.body) };
       }
+      if (/integrations\/backup/.test(url)) {
+        const r = opts.backup(JSON.parse(o.payload), o.headers['x-sulukera-integration-token']);
+        return { getResponseCode: () => r.code || 200, getContentText: () => JSON.stringify(r.body) };
+      }
       if (/certificates-issued/.test(url)) { // مركز العمليات: الشهادات الصادرة
         const body = JSON.parse(o.payload); ops.certs.push({ body, headers: o.headers });
         if (opts.opsCerts === 'throw') throw new Error('DNS error');
@@ -139,7 +144,8 @@ function createEnv(opts = {}) {
       }
       return { getResponseCode: () => 200, getContentText: () => site, getBlob: () => blob(Buffer.from('PNG'), 'image/png', 'x.png'), _url: url };
     } },
-    ScriptApp: { getOAuthToken: () => 'TOKEN' },
+    ScriptApp: { getOAuthToken: () => 'TOKEN', getProjectTriggers: () => triggers.map(h => ({ getHandlerFunction: () => h })),
+      newTrigger: h => { const t = { timeBased: () => t, everyDays: () => t, atHour: () => t, inTimezone: () => t, create: () => triggers.push(h) }; return t; } },
     DocumentApp: {
       HorizontalAlignment: { RIGHT: 'R', CENTER: 'C', LEFT: 'L' },
       ElementType: { INLINE_IMAGE: 'IMG', PARAGRAPH: 'P' },
@@ -180,7 +186,7 @@ function createEnv(opts = {}) {
       computeDigest: (alg, v) => Array.from(crypto.createHash(alg).update(typeof v === 'string' ? Buffer.from(v, 'utf8') : Buffer.from(v.map(b => b & 255))).digest()).map(b => b > 127 ? b - 256 : b),
       base64Decode: s => Array.from(Buffer.from(s, 'base64')).map(b => b > 127 ? b - 256 : b),
       base64Encode: bytes => Buffer.from(bytes.map(b => b & 255)).toString('base64'),
-      newBlob: blob,
+      newBlob: blob, sleep() {}, gzip: (b, n) => blob(require('zlib').gzipSync(Buffer.from(b.getBytes().map(x => x & 255))), 'application/x-gzip', n),
     },
   };
   vm.createContext(ctx);
@@ -196,7 +202,7 @@ function createEnv(opts = {}) {
     const out = ctx.doPost({ postData: { contents: JSON.stringify(Object.assign({ action }, body)) } });
     return JSON.parse(out.content);
   };
-  return { ctx, ops, locks, props, cache, files, mails, spreadsheets, shared, docs, api, sheet: n => spreadsheets[props.SHEET_ID].getSheetByName(n) };
+  return { ctx, triggers, ops, locks, props, cache, files, mails, spreadsheets, shared, docs, api, sheet: n => spreadsheets[props.SHEET_ID].getSheetByName(n) };
 }
 
 module.exports = { createEnv };
