@@ -36,7 +36,7 @@ function makeSheet(name) {
 }
 
 function createEnv(opts = {}) {
-  const ops = { calls: [] };
+  const ops = { calls: [] }, locks = { held: 0 };
   const props = {}, cache = new Map(), files = {}, mails = [], spreadsheets = {}, shared = {}, docs = {};
   const site = opts.coursesJson || JSON.stringify([
     { id: 'persuasion-influence', nameAr: 'فن الإقناع والتأثير', name: 'The Art of Persuasion and Influence', type: 'short', active: true },
@@ -111,8 +111,8 @@ function createEnv(opts = {}) {
     },
     CacheService: { getScriptCache: () => ({
       get: k => (cache.has(k) ? cache.get(k) : null), put: (k, v) => cache.set(k, String(v)), remove: k => cache.delete(k) }) },
-    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
-    MailApp: { sendEmail: m => mails.push(Object.assign({ via: 'MailApp' }, m)) },
+    LockService: { getScriptLock: () => ({ waitLock() { if (opts.lockBusy && opts.lockBusy()) throw new Error('Lock timeout'); locks.held++; }, releaseLock() { locks.held--; } }) },
+    MailApp: { sendEmail: m => mails.push(Object.assign({ via: 'MailApp' }, m)), getRemainingDailyQuota: () => 1500 },
     GmailApp: {
       getAliases: () => (opts.aliases || ['care@sulukera.com']),
       sendEmail: (to, subject, body, o) => mails.push(Object.assign({ via: 'GmailApp', to, subject }, o)),
@@ -191,7 +191,7 @@ function createEnv(opts = {}) {
     const out = ctx.doPost({ postData: { contents: JSON.stringify(Object.assign({ action }, body)) } });
     return JSON.parse(out.content);
   };
-  return { ctx, ops, props, cache, files, mails, spreadsheets, shared, docs, api, sheet: n => spreadsheets[props.SHEET_ID].getSheetByName(n) };
+  return { ctx, ops, locks, props, cache, files, mails, spreadsheets, shared, docs, api, sheet: n => spreadsheets[props.SHEET_ID].getSheetByName(n) };
 }
 
 module.exports = { createEnv };

@@ -115,6 +115,7 @@ function renderList() {
       (r.due > 0 && [ST.PENDING, ST.HELD].indexOf(r.status) >= 0 ? '<div><span class="pill p-due" title="من مركز العمليات">💰 عليه مبلغ: ' + sar(r.due) + '</span></div>' : '') +
       (r.clearance ? '<div class="hint">المخالصة: ' + esc(r.clearance) + '</div>' : '') +
       (r.nameChange === NC.PAY ? '<div class="hint">✏️ تعديل الاسم: ' + esc(r.nameChange) + '</div>' : '') +
+      (r.mailFailed ? '<div class="hint" style="color:var(--err)">⚠️ لم يصل إيميل الشهادة</div>' : '') +
       (r.hold && r.status === ST.PENDING ? '<div class="hint" style="color:var(--warn)">⏸ تنتظر بيانات من المتدرب</div>' : '') +
       (isLate(r) ? '<div class="hint" style="color:var(--err)">⏰ بلا إجراء منذ ' + r.waitDays + ' أيام عمل</div>' : '') +
       (r.project === 'لم يتم' && r.status === ST.PENDING ? '<div class="hint" style="color:var(--warn)">📁 المشروع لم يتم</div>' : '') +
@@ -318,7 +319,7 @@ async function openReq(id) {
     if (r.end) { $('dEnd').value = r.end; setSrc('dEndSrc', 'محفوظ عند الإصدار السابق'); }
     else { $('dEnd').value = r.date; setSrc('dEndSrc', 'افتراضياً: تاريخ تقديم الطلب'); }
     const row = (k, v, ltr) => v ? '<div><span class="hint">' + k + ':</span> ' + (ltr ? '<span dir="ltr">' + esc(v) + '</span>' : esc(v)) + '</div>' : '';
-    $('dInfo').innerHTML =
+    $('dInfo').innerHTML = (r.mailFailed ? '<div class="tag none">⚠️ الشهادة صادرة لكن إيميلها لم يُرسل للمتدرب</div>' : '') +
       row('الدورة', r.course) + (r.courseEn ? '<div dir="ltr" class="hint" style="text-align:right">' + esc(r.courseEn) + '</div>' : '') +
       row('النوع', r.type) + (r.minDays ? '<div class="tag none">شرط الإصدار: مدة إتمام ' + r.minDays + ' أيام على الأقل</div>' : '') +
       row('البريد', r.email, true) + row('بريد المنصة', r.platformEmail, true) + row('الجوال', r.phone, true) + row('المدينة', r.city) +
@@ -345,6 +346,7 @@ function renderActs() {
     a.push('<button class="ok" id="bOk">' + (s === ST.ISSUED ? 'إعادة الإصدار والإرسال' : held ? 'اعتماد (تُرسل بعد توقيع المخالصة)' : 'اعتماد وإرسال للمتدرب') + '</button>');
   }
   if (s === ST.PENDING) a.push('<button class="danger" id="bRej">رفض</button>');
+  if (CUR.mailFailed) a.push('<button class="ok" id="bResend">إعادة إرسال الإيميل</button>');
   if (s === ST.ISSUED) a.push('<button class="danger" id="bRevoke">إلغاء الشهادة</button>');
   a.push('<button class="ghost" id="bDel" title="للطلبات المكررة والتجريبية — بلا إيميل">🗑 حذف الطلب</button>');
   $('dActs').innerHTML = a.join('');
@@ -352,6 +354,11 @@ function renderActs() {
   if ($('bOk')) $('bOk').onclick = () => approve(false);
   if ($('bDel')) $('bDel').onclick = async () => { if (await delReqs([CUR.id])) { $('aDetail').classList.add('hide'); $('aTabs').classList.remove('hide'); $('aListCard').classList.remove('hide'); } };
   if ($('bRej')) $('bRej').onclick = () => { $('dRej').classList.toggle('hide'); $('dReason').focus(); };
+  if ($('bResend')) $('bResend').onclick = async () => {
+    const b = $('bResend'); busy(b, true);
+    try { const t = await api('adminResendCert', { token: SESSION.token, id: CUR.id }); await refreshAndOpen(CUR.id); msg($('dMsg'), t, 'ok'); }
+    catch (e) { msg($('dMsg'), e.message, 'err'); busy(b, false); }
+  };
   if ($('bRevoke')) $('bRevoke').onclick = async () => {
     const why = prompt('سبب إلغاء الشهادة ' + CUR.certNo + ' (للسجل). بعد الإلغاء تظهر صفحة التحقق «ملغاة»:');
     if (why === null) return;
@@ -432,7 +439,10 @@ const aStore = {
   del() { try { localStorage.removeItem(ATOK); } catch (e) { } },
 };
 function showForm(id) { ['fLogin', 'fForgot', 'fNewPass'].forEach(f => $(f).classList.toggle('hide', f !== id)); }
+// إثبات «جهاز معروف» لكل عضو: يبقى بعد الخروج حتى لا يقفل غريب دخوله بمحاولات خاطئة
+const devKey = email => 'slk_adev:' + String(email || '').trim().toLowerCase();
 function signedIn(s) {
+  if (s.device) { try { localStorage.setItem(devKey(s.email), s.device); } catch (e) { } s = { token: s.token, email: s.email }; }
   SESSION = s; aStore.set(s);
   $('who').classList.remove('hide'); $('whoEmail').textContent = s.email;
   showAdmin(true); loadAdmin();
@@ -453,7 +463,8 @@ api = async (action, body) => {
 $('logout').onclick = () => signOut();
 $('fLogin').onsubmit = async e => {
   e.preventDefault(); const b = $('bLogin'); busy(b, true);
-  try { signedIn(await api('adminLogin', { email: $('lEmail').value, password: $('lPass').value })); $('lPass').value = ''; clearMsg($('lMsg')); }
+  try { let device = ''; try { device = localStorage.getItem(devKey($('lEmail').value)) || ''; } catch (e) { }
+    signedIn(await api('adminLogin', { email: $('lEmail').value, password: $('lPass').value, device })); $('lPass').value = ''; clearMsg($('lMsg')); }
   catch (err) { msg($('lMsg'), err.message, 'err'); }
   busy(b, false);
 };
@@ -679,8 +690,10 @@ $('bSupGo').onclick = async () => {
       const r = await api(isProg(c.kind) ? 'adminDirectReserve' : 'adminSupReserve', { token: SESSION.token, data: Object.assign({}, c, p.ok[i]) });
       const out = await generateCertificate(r.template, { nameEn: r.nameEn, title: r.title, held: r.held, course: r.course, start: r.start, end: r.end,
         certNo: r.certNo, verifyUrl: r.verifyUrl });
-      await api('adminSupSend', { token: SESSION.token, data: { id: r.id, certNo: r.certNo, pdf: out.pdfBase64 } });
-      cell.innerHTML = '<span class="pill p-ok">صدرت وأُرسلت</span> <span dir="ltr" class="hint">' + esc(r.certNo) + '</span>'; done++;
+      const sent = await api('adminSupSend', { token: SESSION.token, data: { id: r.id, certNo: r.certNo, pdf: out.pdfBase64 } });
+      const late = /تعذّر إرسال الإيميل/.test(sent); // صدرت فعلاً: لا تُعاد، يُعاد إرسال إيميلها فقط
+      cell.innerHTML = '<span class="pill p-ok">' + (late ? 'صدرت' : 'صدرت وأُرسلت') + '</span> <span dir="ltr" class="hint">' + esc(r.certNo) + '</span>' +
+        (late ? '<div class="hint" style="color:var(--err)">⚠️ لم يصل الإيميل. لا تصدريها مرة أخرى، سيُعاد إرساله تلقائياً غداً أو من داخل الطلب.</div>' : ''); done++;
     } catch (e) { cell.innerHTML = '<span class="pill p-no">تعذّر</span> ' + esc(e.message); }
   }
   msg($('supMsg'), 'صدرت ' + done + ' من ' + p.ok.length + ' شهادة.' + (done < p.ok.length ? ' أعيدي إصدار من تعذّر بعد التصحيح.' : ''), done === p.ok.length ? 'ok' : 'err');

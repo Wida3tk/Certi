@@ -64,6 +64,9 @@ const CONFIG = {
   SESSION_HOURS: 6,          // جلسة المتدرب (رمز البريد)
   REMEMBER_DAYS: 30,         // «تذكّرني على هذا الجهاز»: جلسة موقّعة تبقى على جهاز المتدرب
   ADMIN_SESSION_HOURS: 6,    // جلسة الإدارة (كلمة المرور) — تتجدد مع كل استخدام
+  NEW_CODES_PER_HOUR: 150,   // بعد هذا العدد من رموز الدخول في الساعة لا تُرسل إلا لمن لديه طلب سابق
+  MAIL_RESERVE: 50,          // إيميلات محجوزة يومياً للشهادات والفريق (لا تُستهلك برموز الدخول)
+  ADMIN_DEVICE_DAYS: 180,    // جهاز دخل منه عضو الفريق سابقاً: لا يتأثر بقفل يسببه غريب
   PW_MIN: 10,                // أقل طول لكلمة مرور الإدارة
   PW_ITER: 3000,             // تكرار التجزئة (يبطّئ التخمين)
 };
@@ -202,9 +205,39 @@ function rows_(name) {
     return o;
   }));
 }
-function setCells_(name, row, obj) {
+/** قفل واحد لكل ما يكتب في الشيت. متداخل بأمان: القفل الداخلي لا يحرّر الخارجي.
+ * عند أخذه تُمسح الذاكرة المؤقتة، فتُقرأ الصفوف كما هي الآن لا كما كانت قبل الانتظار. */
+let LOCK_DEPTH_ = 0;
+function lock_(ms) {
+  const lock = LockService.getScriptLock();
+  if (!LOCK_DEPTH_) {
+    try { lock.waitLock(ms || 30000); }
+    catch (e) { throw new Error('النظام مشغول الآن. انتظر لحظات ثم أعد المحاولة.'); }
+    MEMO_.rows = {}; MEMO_.head = {};
+  }
+  LOCK_DEPTH_++;
+  return { releaseLock() {
+    if (--LOCK_DEPTH_) return;
+    try { SpreadsheetApp.flush(); } finally { lock.releaseLock(); } // تُحفظ الكتابة قبل أن يقرأ غيرنا
+  } };
+}
+/** رقم صف الطلب الآن: قد يتغير منذ قراءته إذا حذف زميل طلباً فوقه. يُحدَّد برقم الطلب لا بالموضع */
+function reqRow_(sh, head, r) {
+  const id = String(r['رقم الطلب']), c = head.indexOf('رقم الطلب') + 1, last = sh.getLastRow();
+  if (r._row <= last && String(sh.getRange(r._row, c).getValues()[0][0]) === id) return r._row;
+  const ids = last > 1 ? sh.getRange(2, c, last - 1, 1).getValues() : [];
+  for (let i = 0; i < ids.length; i++) if (String(ids[i][0]) === id) return i + 2;
+  throw new Error('الطلب غير موجود (ربما حُذف أثناء العمل عليه). حدّثي القائمة.');
+}
+/** target: رقم الصف، أو سجل الطلب نفسه لتبويب «الطلبات» (فيُتحقق من صفه لحظة الكتابة) */
+function setCells_(name, target, obj) {
+  const lock = lock_(30000);
+  try { writeCells_(name, target, obj); } finally { lock.releaseLock(); }
+}
+function writeCells_(name, target, obj) {
   const sh = sheet_(name);
   let head = MEMO_.head[name] || sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+  const row = typeof target === 'object' ? reqRow_(sh, head, target) : target;
   dirty_(name);
   const missing = Object.keys(obj).filter(k => head.indexOf(k) < 0);
   if (missing.length) { // عمود جديد (مثل «القالب») في شيت أُنشئ قبل إضافته
@@ -279,6 +312,16 @@ function otp_() {
   return String(100000 + (parseInt(hex, 16) % 900000));
 }
 
+/** يحمي حد الإرسال اليومي من طلب رموز لعناوين عشوائية: سقف كل ساعة للعناوين الجديدة، وحصة محجوزة لإيميلات الشهادات */
+function guardCodeMail_(email) {
+  const busy = 'تعذّر إرسال الرمز الآن بسبب ضغط الطلبات. حاول بعد ساعة، أو تواصل معنا على ' + CONFIG.REPLY_TO + '.';
+  if (MailApp.getRemainingDailyQuota() <= CONFIG.MAIL_RESERVE) throw new Error(busy);
+  const cache = CacheService.getScriptCache(), k = 'newcodes:' + Math.floor(Date.now() / 3600000);
+  const n = Number(cache.get(k) || 0);
+  // من لديه طلب سابق لا يتأثر بالسقف
+  if (n >= CONFIG.NEW_CODES_PER_HOUR && !rows_(TABS.REQ).some(r => cleanEmail_(r['البريد']) === email)) throw new Error(busy);
+  cache.put(k, String(n + 1), 3600);
+}
 function requestCode(email) {
   email = cleanEmail_(email);
   if (!isEmail_(email)) throw new Error('البريد الإلكتروني غير صحيح.');
@@ -286,6 +329,7 @@ function requestCode(email) {
   if (cache.get('lock:' + email)) throw new Error('محاولات خاطئة كثيرة. حاول بعد 15 دقيقة.');
   const n = Number(cache.get('cnt:' + email) || 0);
   if (n >= 5) throw new Error('طلبت رموزاً كثيرة. حاول بعد نصف ساعة.');
+  guardCodeMail_(email);
   cache.put('cnt:' + email, String(n + 1), 1800);
 
   const code = otp_();
@@ -370,23 +414,34 @@ function sameStr_(a, b) { // مقارنة بزمن ثابت
   for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
   return d === 0;
 }
-function adminLogin(email, password) {
+/* جهاز معروف: بعد أول دخول ناجح يُحفظ على الجهاز إثبات موقّع، فيكون له عدّاد محاولات منفصل.
+ * بهذا لا يستطيع غريب يعرف بريد عضو الفريق أن يقفل دخوله. الإثبات ليس جلسة ولا يغني عن كلمة المرور. */
+function deviceToken_(email) {
+  const exp = Date.now() + CONFIG.ADMIN_DEVICE_DAYS * 86400000;
+  return 'd1.' + exp + '.' + sign_('adev|' + email + '|' + exp);
+}
+function knownDevice_(email, t) {
+  const p = String(t || '').split('.');
+  return p.length === 3 && p[0] === 'd1' && Number(p[1]) > Date.now() && sameStr_(sign_('adev|' + email + '|' + p[1]), p[2]);
+}
+function adminLogin(email, password, device) {
   email = cleanEmail_(email);
   const cache = CacheService.getScriptCache();
-  if (cache.get('alock:' + email)) throw new Error('محاولات خاطئة كثيرة. حاول بعد 15 دقيقة.');
+  const who = (knownDevice_(email, device) ? 'dev:' : '') + email;
+  if (cache.get('alock:' + who)) throw new Error('محاولات خاطئة كثيرة. حاول بعد 15 دقيقة.');
   const stored = isAdmin_(email) ? PropertiesService.getScriptProperties().getProperty('pw:' + email) : null;
   const ok = stored && (() => { const [salt, hash] = stored.split('$'); return sameStr_(hashPw_(salt, String(password || '')), hash); })();
   if (!ok) {
-    const n = Number(cache.get('atry:' + email) || 0) + 1;
-    if (n >= 5) { cache.remove('atry:' + email); cache.put('alock:' + email, '1', 900); throw new Error('محاولات خاطئة كثيرة. أُقفل الدخول 15 دقيقة.'); }
-    cache.put('atry:' + email, String(n), 900);
+    const n = Number(cache.get('atry:' + who) || 0) + 1;
+    if (n >= 5) { cache.remove('atry:' + who); cache.put('alock:' + who, '1', 900); throw new Error('محاولات خاطئة كثيرة. أُقفل الدخول 15 دقيقة.'); }
+    cache.put('atry:' + who, String(n), 900);
     throw new Error('البريد أو كلمة المرور غير صحيحة. أول مرة؟ اضغط «تعيين / نسيت كلمة المرور».');
   }
-  cache.remove('atry:' + email);
+  cache.remove('atry:' + who);
   log_(email, 'دخول اللوحة', '', '');
   const token = Utilities.getUuid() + Utilities.getUuid();
   cache.put('atok:' + token, email, CONFIG.ADMIN_SESSION_HOURS * 3600);
-  return { token: token, email: email };
+  return { token: token, email: email, device: deviceToken_(email) };
 }
 /** يرسل رابط تعيين كلمة المرور لعضو الفريق فقط — والرد واحد دائماً حتى لا يكشف من هو في الفريق */
 function adminResetRequest(email) {
@@ -419,7 +474,8 @@ function adminSetPassword(resetToken, password) {
   if (!/[A-Za-z\u0600-\u06FF]/.test(password) || !/\d/.test(password)) throw new Error('كلمة المرور يجب أن تحتوي حروفاً وأرقاماً.');
   const salt = Utilities.getUuid().replace(/-/g, '');
   PropertiesService.getScriptProperties().setProperty('pw:' + email, salt + '$' + hashPw_(salt, password));
-  cache.remove('reset:' + resetToken); cache.remove('alock:' + email); cache.remove('atry:' + email);
+  cache.remove('reset:' + resetToken);
+  ['', 'dev:'].forEach(d => { cache.remove('alock:' + d + email); cache.remove('atry:' + d + email); });
   return adminLogin(email, password);
 }
 function admin_(token) {
@@ -519,7 +575,7 @@ function submitRequest(token, d) {
   const ops = opsLookup_([email, platformEmail], [phone]);
   const owes = !ops.error && ops.remaining > 0;
 
-  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  const lock = lock_(20000);
   try {
     const mine = rows_(TABS.REQ).filter(r => cleanEmail_(r['البريد']) === email && ACTIVE_ST_.indexOf(r['الحالة']) >= 0);
     const skipped = [], fresh = [];
@@ -609,7 +665,7 @@ function reqView_(r) {
     approvedBy: r['اعتمدها'], issued: r['تاريخ الإصدار'], group: r['رقم المجموعة'] || '',
     templates: c ? c.templates : [{ dir: String(r['معرّف الدورة']), label: '' }], template: r['القالب'] || '',
     clearance: clrState_(r), clearanceData: jsonOr_(r['بيانات المخالصة'], null), clearanceSigned: r['تاريخ التوقيع'] || '',
-    clearanceFile: !!r['ملف المخالصة'],
+    clearanceFile: !!r['ملف المخالصة'], mailFailed: r['الحالة'] === ST.ISSUED && r[MAIL.COL] === MAIL.FAIL,
     // يمكن تحويل طلب البرنامج الطويل للمخالصة يدوياً (مثل OBM-P: بعض المتدربين فقط)
     nameChange: r['تعديل الاسم'] || '', nameChangeData: jsonOr_(r['بيانات تعديل الاسم'], null), sup: r['معرّف الدورة'] === SUP.ID,
     hold: r['بانتظار بيانات'] || '', holdAt: r['تاريخ التعليق'] || '', project: r['المشروع'] || '', lastAction: String(r['آخر إجراء'] || r['تاريخ الطلب'] || ''),
@@ -630,7 +686,10 @@ function adminGet(token, id) {
   // الطلبات المفتوحة: قراءة حيّة من مركز العمليات (مع كاش 10 دقائق)، وتحويل تلقائي للمخالصة إن ظهر عليه مبلغ
   if ([ST.PENDING, ST.HELD].indexOf(r['الحالة']) >= 0 && r['معرّف الدورة'] !== SUP.ID && !/^(SUP|DIR)-/.test(r['رقم الطلب'])) {
     ops = opsForReq_(r);
-    if (!ops.off) { opsApply_(r, ops, by); r = findReq_(id); }
+    if (!ops.off) {
+      try { opsApply_(r, ops, by); } catch (e) { console.error('ops apply: ' + e); } // الشيت مشغول: يُفتح الطلب عادياً ويُحفظ في الفحص التالي
+      r = findReq_(id);
+    }
   }
   if (!ops || ops.off) ops = jsonOr_(r['العمليات'], null) || (ops && ops.off ? ops : null);
   return Object.assign(reqView_(r), { ops: ops });
@@ -639,7 +698,7 @@ function adminGet(token, id) {
 /** رقم الشهادة يُحجز قبل التوليد حتى يُطبع على الشهادة ورمز QR — LockService يمنع التكرار */
 function adminReserveNumber(token, id) {
   admin_(token);
-  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  const lock = lock_(20000);
   try {
     const all = rows_(TABS.REQ);
     const r = all.filter(x => String(x['رقم الطلب']) === String(id))[0];
@@ -647,7 +706,7 @@ function adminReserveNumber(token, id) {
     if ([ST.REJECTED, ST.REVOKED].indexOf(r['الحالة']) >= 0) throw new Error('الطلب ' + r['الحالة'] + '.');
     if (r['رقم الشهادة']) return { certNo: r['رقم الشهادة'], verifyUrl: verifyUrl_(r['رقم الشهادة']) };
     const certNo = nextCertNo_(all);
-    setCells_(TABS.REQ, r._row, { 'رقم الشهادة': certNo });
+    setCells_(TABS.REQ, r, { 'رقم الشهادة': certNo });
     SpreadsheetApp.flush();
     return { certNo: certNo, verifyUrl: verifyUrl_(certNo) };
   } finally { lock.releaseLock(); }
@@ -655,10 +714,14 @@ function adminReserveNumber(token, id) {
 
 function nextCertNo_(all) {
   const pre = CONFIG.CERT_PREFIX + '-' + Utilities.formatDate(new Date(), tz_(), 'yyyy') + '-';
-  const max = all.map(x => String(x['رقم الشهادة'] || ''))
+  // رقم الشهادة لا يُعاد استخدامه أبداً، حتى لو حُذف طلبها: رمز QR المطبوع قد يبقى متداولاً
+  const props = PropertiesService.getScriptProperties(), key = 'CERT_SEQ:' + pre;
+  const deleted = sheet_(TABS.DEL) ? rows_(TABS.DEL) : [];
+  const next = 1 + all.concat(deleted).map(x => String(x['رقم الشهادة'] || ''))
     .filter(n => n.indexOf(pre) === 0).map(n => Number(n.slice(pre.length)) || 0)
-    .reduce((a, b) => Math.max(a, b), 0);
-  return pre + ('00000' + (max + 1)).slice(-6);
+    .reduce((a, b) => Math.max(a, b), Number(props.getProperty(key)) || 0);
+  props.setProperty(key, String(next));
+  return pre + ('00000' + next).slice(-6);
 }
 
 /* ===================== شهادات الإشراف (إصدار مباشر بلا طلب) =====================
@@ -689,7 +752,7 @@ function adminSupReserve(token, d) {
   const nameEn = titleName_(d && d.nameEn), email = cleanEmail_(d && d.email);
   if (!NAME_EN_RE.test(nameEn)) throw new Error('اسم غير صالح: ' + (d && d.nameEn || '') + ' (يُكتب بالإنجليزية).');
   if (!isEmail_(email)) throw new Error('بريد غير صالح: ' + (d && d.email || ''));
-  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  const lock = lock_(20000);
   try {
     const all = rows_(TABS.REQ);
     const certNo = nextCertNo_(all);
@@ -719,7 +782,7 @@ function adminDirectReserve(token, d) {
   const nameEn = titleName_(d.nameEn), email = cleanEmail_(d.email);
   if (!NAME_EN_RE.test(nameEn)) throw new Error('اسم غير صالح: ' + (d.nameEn || '') + ' (يُكتب بالإنجليزية).');
   if (!isEmail_(email)) throw new Error('بريد غير صالح: ' + (d.email || ''));
-  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  const lock = lock_(20000);
   try {
     const certNo = nextCertNo_(rows_(TABS.REQ));
     const id = 'DIR-' + Utilities.formatDate(new Date(), tz_(), 'yyMMdd') + '-' + Utilities.getUuid().replace(/-/g, '').slice(0, 5).toUpperCase();
@@ -733,6 +796,64 @@ function adminDirectReserve(token, d) {
     return { id: id, certNo: certNo, verifyUrl: verifyUrl_(certNo), template: tpl, nameEn: nameEn, course: c.nameAr, start: d.start, end: d.end };
   } finally { lock.releaseLock(); }
 }
+/* ===================== تسليم الشهادة بالإيميل =====================
+ * الشهادة تُسجَّل «صادرة» مع علامة «لم يُرسل»، ولا تُزال العلامة إلا بعد نجاح الإرسال.
+ * فإن انتهى الحد اليومي أو تعطل البريد يظهر ذلك في اللوحة مع زر إعادة الإرسال، ويُعاد تلقائياً كل يوم. */
+const MAIL = { COL: 'إيميل الشهادة', FAIL: 'لم يُرسل' };
+const NC_NOTE = 'تم تعديل الاسم على شهادتك بناءً على طلبك، وهذه الشهادة المحدّثة بنفس رقمها. النسخة السابقة لم تعد معتمدة.';
+const MAIL_WARN = ' ⚠️ لكن تعذّر إرسال الإيميل الآن. سيُعاد إرساله تلقائياً غداً صباحاً، أو من زر «إعادة إرسال الإيميل» داخل الطلب. ';
+function deliverCert_(r, blob, note) {
+  const to = cleanEmail_(r['البريد']);
+  try {
+    if (r['معرّف الدورة'] === SUP.ID) {
+      const c = jsonOr_(r['بيانات الإشراف'], {}) || {};
+      sendCertEmail_(to, r, r['رقم الشهادة'], blob, false, '', {
+        lead: c.kind === 'course' ? 'نشكرك على تقديمك، وهذه شهادتك عن:' : 'نشكرك على حضورك، وهذه شهادتك عن:',
+        dateRow: ['التاريخ', c.held ? c.held.split(' | ')[0].replace(/^Held (on|From) /, '').replace(' to ', ' – ') : ''],
+        extraRows: [['الساعات', (c.ceus || '') + ' Learning CEUs']], noDateNote: true });
+    } else sendCertEmail_(to, r, r['رقم الشهادة'], blob, false, note || '');
+  } catch (e) {
+    console.error('cert mail ' + r['رقم الشهادة'] + ': ' + e);
+    log_('النظام', 'تعذّر إرسال إيميل الشهادة', r['رقم الطلب'], r['رقم الشهادة'] + ' — ' + e);
+    return false;
+  }
+  setCells_(TABS.REQ, r, { [MAIL.COL]: '' });
+  return true;
+}
+function resendCert_(r) {
+  if (r['الحالة'] !== ST.ISSUED || !r['ملف الشهادة']) throw new Error('هذه الشهادة غير صادرة.');
+  const f = DriveApp.getFileById(r['ملف الشهادة']);
+  return deliverCert_(r, f.getBlob().setName(f.getName()), r['تعديل الاسم'] === NC.DONE ? NC_NOTE : '');
+}
+function adminResendCert(token, id) {
+  const by = admin_(token);
+  const r = findReq_(id);
+  if (!resendCert_(r)) throw new Error('ما زال الإرسال متعذّراً. حاولي لاحقاً، وسيُعاد تلقائياً غداً صباحاً.');
+  log_(by, 'إعادة إرسال إيميل الشهادة', r['رقم الطلب'], r['رقم الشهادة']);
+  return 'أُرسلت الشهادة ' + r['رقم الشهادة'] + ' إلى ' + r['البريد'];
+}
+/** يومياً قبل التذكير: إرسال الشهادات الصادرة التي لم يصل إيميلها */
+function retryCertMails_() {
+  const failed = rows_(TABS.REQ).filter(r => r['الحالة'] === ST.ISSUED && r[MAIL.COL] === MAIL.FAIL).slice(0, 50);
+  let n = 0;
+  for (const x of failed) {
+    const lock = lock_(30000);
+    try {
+      const r = findReq_(x['رقم الطلب']);
+      if (r['الحالة'] !== ST.ISSUED || r[MAIL.COL] !== MAIL.FAIL) continue; // أرسلها زميل في الأثناء
+      if (!resendCert_(r)) break; // البريد ما زال متعطلاً
+      n++;
+    } catch (e) { console.error('retry cert mail: ' + e); }
+    finally { lock.releaseLock(); }
+  }
+  return n;
+}
+/** إيميل يرافق إجراءً تم حفظه: فشله لا يُظهر الإجراء كأنه لم يتم */
+function mailOr_(m) {
+  try { sendMail_(m); return ''; }
+  catch (e) { console.error('mail: ' + e); return ' ⚠️ لكن تعذّر إرسال الإيميل إلى ' + m.to + '، فيلزم التواصل معه مباشرة.'; }
+}
+
 /** حفظ شهادة الإشراف (أو الإصدار المباشر) المولّدة وإرسالها للمستلم */
 function adminSupSend(token, d) {
   const by = admin_(token);
@@ -745,19 +866,14 @@ function adminSupSend(token, d) {
   const blob = Utilities.newBlob(Utilities.base64Decode(String(d.pdf || '')), 'application/pdf', fileName);
   if (blob.getBytes().slice(0, 4).map(b => String.fromCharCode(b)).join('') !== '%PDF') throw new Error('ملف الشهادة غير صالح.');
   const file = DriveApp.getFolderById(prop_('CERTS_FOLDER')).createFile(blob);
-  setCells_(TABS.REQ, r._row, { 'الحالة': ST.ISSUED, 'ملف الشهادة': file.getId(), 'تاريخ الإصدار': now_(), 'اعتمدها': by });
+  setCells_(TABS.REQ, r, { 'الحالة': ST.ISSUED, 'ملف الشهادة': file.getId(), 'تاريخ الإصدار': now_(), 'اعتمدها': by, [MAIL.COL]: MAIL.FAIL });
+  const sent = deliverCert_(r, blob);
   if (!isSup) {
-    sendCertEmail_(cleanEmail_(r['البريد']), r, d.certNo, blob, false);
     log_(by, 'إصدار مباشر', r['رقم الطلب'], d.certNo + ' — ' + r['اسم الدورة'] + ' — ' + r['الاسم بالإنجليزي']);
-    return 'صدرت ' + d.certNo + ' وأُرسلت إلى ' + r['البريد'];
+    return 'صدرت ' + d.certNo + (sent ? ' وأُرسلت إلى ' + r['البريد'] : MAIL_WARN);
   }
-  const c = jsonOr_(r['بيانات الإشراف'], {});
-  sendCertEmail_(cleanEmail_(r['البريد']), r, d.certNo, blob, false, '', {
-    lead: c.kind === 'course' ? 'نشكرك على تقديمك، وهذه شهادتك عن:' : 'نشكرك على حضورك، وهذه شهادتك عن:',
-    dateRow: ['التاريخ', c.held ? c.held.split(' | ')[0].replace(/^Held (on|From) /, '').replace(' to ', ' – ') : ''],
-    extraRows: [['الساعات', (c.ceus || '') + ' Learning CEUs']], noDateNote: true });
   log_(by, 'إصدار شهادة إشراف', r['رقم الطلب'], d.certNo + ' — ' + r['اسم الدورة'] + ' — ' + r['الاسم بالإنجليزي']);
-  return 'صدرت ' + d.certNo + ' وأُرسلت إلى ' + r['البريد'];
+  return 'صدرت ' + d.certNo + (sent ? ' وأُرسلت إلى ' + r['البريد'] : MAIL_WARN);
 }
 
 /** الاعتماد: حفظ الملف + الإيميل + تحديث السجل. test=true يرسل للمراجِعة فقط ولا يغيّر شيئاً */
@@ -803,30 +919,29 @@ function adminApprove(token, d) {
   if (r['ملف الشهادة']) { try { DriveApp.getFileById(r['ملف الشهادة']).setTrashed(true); } catch (e) { } }
   const hold = clrHolds_(r);
   if (hold) {
-    setCells_(TABS.REQ, r._row, {
+    setCells_(TABS.REQ, r, {
       'الحالة': ST.HELD, 'تاريخ البدء': d.start, 'تاريخ الإتمام': d.end,
       'ملف الشهادة': file.getId(), 'اعتمدها': by, 'القالب': tpl, 'الاسم بالإنجليزي': safe_(nameEn, 80), 'المخالصة': clrState_(r),
     });
     log_(by, 'اعتماد بانتظار المخالصة', r['رقم الطلب'], d.certNo + ' — ' + r['اسم الدورة']);
     return 'اعتُمدت الشهادة ' + d.certNo + ' وحُفظت. ستُرسل للمتدرب تلقائياً فور توقيعه المخالصة المالية (حالتها الآن: ' + clrState_(r) + ').';
   }
-  setCells_(TABS.REQ, r._row, {
+  setCells_(TABS.REQ, r, {
     'الحالة': ST.ISSUED, 'تاريخ البدء': d.start, 'تاريخ الإتمام': d.end,
     'ملف الشهادة': file.getId(), 'تاريخ الإصدار': now_(), 'اعتمدها': by, 'القالب': tpl,
-    'الاسم بالإنجليزي': safe_(nameEn, 80),
+    'الاسم بالإنجليزي': safe_(nameEn, 80), [MAIL.COL]: MAIL.FAIL,
   });
   if (nc) {
     const ncd = jsonOr_(r['بيانات تعديل الاسم'], {}) || {};
     Object.assign(ncd, { outcome: nc, by: by, doneAt: now_(), finalNameEn: nameEn });
-    setCells_(TABS.REQ, r._row, { 'تعديل الاسم': NC.DONE, 'بيانات تعديل الاسم': JSON.stringify(ncd) });
-    sendCertEmail_(cleanEmail_(r['البريد']), view, d.certNo, blob, false,
-      'تم تعديل الاسم على شهادتك بناءً على طلبك، وهذه الشهادة المحدّثة بنفس رقمها. النسخة السابقة لم تعد معتمدة.');
+    setCells_(TABS.REQ, r, { 'تعديل الاسم': NC.DONE, 'بيانات تعديل الاسم': JSON.stringify(ncd) });
+    const sent = deliverCert_(view, blob, NC_NOTE);
     log_(by, 'تعديل الاسم وإعادة الإصدار', r['رقم الطلب'], d.certNo + ': ' + (ncd.oldNameEn || r['الاسم بالإنجليزي']) + ' ← ' + nameEn + (nc === 'waived' ? ' (إعفاء من الرسوم)' : ' (تم السداد)'));
-    return 'عُدّل الاسم وأُعيد إصدار الشهادة ' + d.certNo + ' وأُرسلت إلى ' + r['البريد'];
+    return 'عُدّل الاسم وأُعيد إصدار الشهادة ' + d.certNo + (!sent ? MAIL_WARN : ' وأُرسلت إلى ' + r['البريد']);
   }
-  sendCertEmail_(cleanEmail_(r['البريد']), view, d.certNo, blob, false);
+  const sent = deliverCert_(view, blob);
   log_(by, r['الحالة'] === ST.ISSUED ? 'إعادة إصدار' : 'إصدار', r['رقم الطلب'], d.certNo + ' — ' + r['اسم الدورة']);
-  return 'صدرت الشهادة ' + d.certNo + ' وأُرسلت إلى ' + r['البريد'];
+  return 'صدرت الشهادة ' + d.certNo + (sent ? ' وأُرسلت إلى ' + r['البريد'] : MAIL_WARN);
 }
 
 function adminReject(token, id, reason) {
@@ -835,8 +950,8 @@ function adminReject(token, id, reason) {
   if (r['الحالة'] !== ST.PENDING) throw new Error('لا يمكن رفض طلب حالته «' + r['الحالة'] + '».');
   reason = String(reason || '').trim();
   if (!reason) throw new Error('اكتبي سبب الرفض ليظهر للمتدرب.');
-  setCells_(TABS.REQ, r._row, { 'الحالة': ST.REJECTED, 'ملاحظات': safe_(reason, 1000), 'اعتمدها': by });
-  sendMail_({
+  setCells_(TABS.REQ, r, { 'الحالة': ST.REJECTED, 'ملاحظات': safe_(reason, 1000), 'اعتمدها': by });
+  const warn = mailOr_({
     to: r['البريد'],
     subject: 'بخصوص طلب شهادة ' + r['اسم الدورة'],
     htmlBody: shell_('بخصوص طلب الشهادة',
@@ -846,14 +961,14 @@ function adminReject(token, id, reason) {
       '<p>يمكنك تقديم طلب جديد بعد المعالجة من <a href="' + appUrl_() + '">موقع الشهادات</a>، أو الرد على هذه الرسالة.</p>'),
   });
   log_(by, 'رفض', r['رقم الطلب'], r['اسم الدورة'] + ' — ' + safe_(reason, 200));
-  return 'تم الرفض وإبلاغ المتدرب.';
+  return warn ? 'تم الرفض.' + warn : 'تم الرفض وإبلاغ المتدرب.';
 }
 
 function adminRevoke(token, id, reason) {
   const by = admin_(token);
   const r = findReq_(id);
   if (r['الحالة'] !== ST.ISSUED) throw new Error('الإلغاء للشهادات الصادرة فقط.');
-  setCells_(TABS.REQ, r._row, { 'الحالة': ST.REVOKED, 'ملاحظات': safe_(reason, 1000), 'اعتمدها': by });
+  setCells_(TABS.REQ, r, { 'الحالة': ST.REVOKED, 'ملاحظات': safe_(reason, 1000), 'اعتمدها': by });
   log_(by, 'إلغاء شهادة', r['رقم الطلب'], r['رقم الشهادة'] + ' — ' + safe_(reason, 200));
   return 'أُلغيت الشهادة ' + r['رقم الشهادة'] + '. صفحة التحقق ستظهرها ملغاة.';
 }
@@ -875,7 +990,7 @@ function log_(by, action, id, detail) {
 function requestNameChange(token, id, d) {
   const email = who_(token);
   d = d || {};
-  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  const lock = lock_(20000);
   try {
     const r = myReq_(token, id);
     if (r['الحالة'] !== ST.ISSUED) throw new Error('تعديل الاسم متاح للشهادات الصادرة فقط.');
@@ -887,7 +1002,7 @@ function requestNameChange(token, id, d) {
     const reason = safe_(clean_(d.reason), 300);
     if (!reason) throw new Error('اكتب سبب التعديل باختصار (مثل: خطأ إملائي في الاسم).');
     const data = { nameEn: nameEn, oldNameEn: r['الاسم بالإنجليزي'], reason: reason, at: now_() };
-    setCells_(TABS.REQ, r._row, { 'تعديل الاسم': NC.PAY, 'بيانات تعديل الاسم': JSON.stringify(data) });
+    setCells_(TABS.REQ, r, { 'تعديل الاسم': NC.PAY, 'بيانات تعديل الاسم': JSON.stringify(data) });
     log_(email, 'طلب تعديل اسم (المتدرب)', r['رقم الطلب'], r['الاسم بالإنجليزي'] + ' ← ' + nameEn);
     const who = r['الاسم بالعربي'] || r['الاسم بالإنجليزي'];
     try {
@@ -915,13 +1030,13 @@ function adminNameChangeReject(token, id, reason) {
   if (!reason) throw new Error('اكتبي سبب الرفض ليصل للمتدرب.');
   const d = jsonOr_(r['بيانات تعديل الاسم'], {}) || {};
   Object.assign(d, { outcome: 'rejected', reason: reason, by: by, doneAt: now_() });
-  setCells_(TABS.REQ, r._row, { 'تعديل الاسم': NC.REJECTED, 'بيانات تعديل الاسم': JSON.stringify(d) });
+  setCells_(TABS.REQ, r, { 'تعديل الاسم': NC.REJECTED, 'بيانات تعديل الاسم': JSON.stringify(d) });
   log_(by, 'رفض تعديل اسم', r['رقم الطلب'], reason);
-  sendMail_({ to: r['البريد'], subject: 'بخصوص طلب تعديل الاسم | ' + r['اسم الدورة'],
+  const warn = mailOr_({ to: r['البريد'], subject: 'بخصوص طلب تعديل الاسم | ' + r['اسم الدورة'],
     htmlBody: shell_('بخصوص طلب تعديل الاسم', '<p>مرحباً ' + esc_(r['الاسم بالعربي'] || r['الاسم بالإنجليزي']) + '،</p>' +
       '<p>لم نتمكن من إتمام طلب تعديل الاسم على شهادة <b>' + esc_(r['اسم الدورة']) + '</b> للسبب التالي:</p>' +
       '<p style="background:#FFF4E5;padding:12px 16px;border-radius:8px">' + esc_(reason) + '</p><p>شهادتك الحالية ما زالت صالحة. للاستفسار يمكنك الرد على هذه الرسالة.</p>') });
-  return 'رُفض طلب تعديل الاسم وأُبلغ المتدرب.';
+  return warn ? 'رُفض طلب تعديل الاسم.' + warn : 'رُفض طلب تعديل الاسم وأُبلغ المتدرب.';
 }
 
 /* ===================== لوحة المتابعة ===================== */
@@ -1127,7 +1242,7 @@ function adminSupervisorSave(token, d) {
   const nameEn = titleName_(d.nameEn), email = cleanEmail_(d.email), nameAr = safe_(clean_(d.nameAr), 80);
   if (!NAME_EN_RE.test(nameEn)) throw new Error('اكتبي اسم المشرف بالإنجليزية كما يُطبع على الشهادة.');
   if (!isEmail_(email)) throw new Error('البريد غير صحيح.');
-  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  const lock = lock_(20000);
   try {
     const list = supvList_();
     if (list.some(x => cleanEmail_(x.email) === email && x.id !== String(d.id || ''))) throw new Error('هذا البريد موجود في القائمة مسبقاً.');
@@ -1145,7 +1260,7 @@ function adminSupervisorSave(token, d) {
 }
 function adminSupervisorDelete(token, id) {
   admin_(token);
-  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  const lock = lock_(20000);
   try {
     supvSheet_();
     const r = rows_(TABS.SUPV).filter(x => String(x['المعرّف']) === String(id))[0];
@@ -1163,7 +1278,7 @@ function adminDelete(token, ids) {
   ids = (Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean);
   if (!ids.length) throw new Error('اختاري طلباً واحداً على الأقل.');
   if (ids.length > 200) throw new Error('يمكن حذف 200 طلب كحد أقصى في المرة الواحدة.');
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  const lock = lock_(30000);
   try {
     const all = rows_(TABS.REQ), head = MEMO_.head[TABS.REQ].slice();
     const hit = all.filter(r => ids.indexOf(String(r['رقم الطلب'])) >= 0);
@@ -1190,22 +1305,22 @@ function adminHold(token, id, d) {
   if (r['الحالة'] !== ST.PENDING) throw new Error('التعليق للطلبات بانتظار المراجعة فقط.');
   const note = safe_(clean_(d.note), 600);
   if (!note) throw new Error('اكتبي ما الذي ننتظره من المتدرب.');
-  setCells_(TABS.REQ, r._row, { 'بانتظار بيانات': note, 'تاريخ التعليق': now_() });
+  setCells_(TABS.REQ, r, { 'بانتظار بيانات': note, 'تاريخ التعليق': now_() });
   log_(by, 'بانتظار بيانات', r['رقم الطلب'], note);
   if (d.notify) {
-    sendMail_({ to: r['البريد'], subject: 'مطلوب لاستكمال شهادتك | ' + r['اسم الدورة'],
+    const warn = mailOr_({ to: r['البريد'], subject: 'مطلوب لاستكمال شهادتك | ' + r['اسم الدورة'],
       htmlBody: shell_('مطلوب لاستكمال شهادتك', '<p>مرحباً ' + esc_(r['الاسم بالعربي'] || r['الاسم بالإنجليزي']) + '،</p>' +
         '<p>لاستكمال إصدار شهادة <b>' + esc_(r['اسم الدورة']) + '</b> نحتاج منك ما يلي:</p>' +
         '<p style="background:#FFF4E5;padding:12px 16px;border-radius:8px">' + esc_(note) + '</p>' +
         '<p>يُرجى الرد على هذه الرسالة بالمطلوب، وسنكمل إصدار شهادتك فور وصوله.</p>') });
-    return 'عُلّق الطلب «بانتظار بيانات» وأُرسل المطلوب للمتدرب.';
+    return warn ? 'عُلّق الطلب «بانتظار بيانات».' + warn : 'عُلّق الطلب «بانتظار بيانات» وأُرسل المطلوب للمتدرب.';
   }
   return 'عُلّق الطلب «بانتظار بيانات».';
 }
 function adminUnhold(token, id) {
   const by = admin_(token);
   const r = findReq_(id);
-  setCells_(TABS.REQ, r._row, { 'بانتظار بيانات': '', 'تاريخ التعليق': '' });
+  setCells_(TABS.REQ, r, { 'بانتظار بيانات': '', 'تاريخ التعليق': '' });
   log_(by, 'استئناف المراجعة', r['رقم الطلب'], '');
   return 'عاد الطلب للمراجعة.';
 }
@@ -1230,6 +1345,7 @@ function overdue_() {
 /** يُشغَّل يومياً بمؤقت (installReminders) — أيام العمل فقط */
 function sendReminders(force) {
   memoReset_();
+  if (!force) { try { retryCertMails_(); memoReset_(); } catch (e) { console.error('retry mails: ' + e); } }
   const wd = Number(Utilities.formatDate(new Date(), tz_(), 'u')); // 1=الاثنين ... 5=الجمعة 6=السبت 7=الأحد
   if (!force && (wd === 5 || wd === 6)) return 0;
   if (!force) { try { opsScan_('النظام', 150); memoReset_(); } catch (e) { console.error('ops scan: ' + e); } }
@@ -1348,7 +1464,7 @@ function activeKeys_() {
 function adminImport(token, url, fromDate) {
   const by = admin_(token);
   const f = readForm_(url, fromDate);
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  const lock = lock_(30000);
   try {
     const existing = {}, active = activeKeys_();
     rows_(TABS.REQ).forEach(r => { if (r['مفتاح الاستيراد']) existing[r['مفتاح الاستيراد']] = 1; });
@@ -1405,9 +1521,8 @@ function clrHolds_(r) { const s = clrState_(r); return !!s && s !== CLR.SIGNED &
 function releaseHeld_(r) {
   if (r['الحالة'] !== ST.HELD || !r['ملف الشهادة']) return false;
   const f = DriveApp.getFileById(r['ملف الشهادة']);
-  setCells_(TABS.REQ, r._row, { 'الحالة': ST.ISSUED, 'تاريخ الإصدار': now_() });
-  sendCertEmail_(cleanEmail_(r['البريد']), Object.assign({}, r), r['رقم الشهادة'], f.getBlob().setName(f.getName()), false);
-  return true;
+  setCells_(TABS.REQ, r, { 'الحالة': ST.ISSUED, 'تاريخ الإصدار': now_(), [MAIL.COL]: MAIL.FAIL });
+  return deliverCert_(r, f.getBlob().setName(f.getName())) ? 'sent' : 'unsent';
 }
 /** تحويل طلب للمخالصة يدوياً (برامج تحتاجها لبعض المتدربين فقط، مثل OBM-P) */
 function adminClearanceStart(token, id) {
@@ -1416,7 +1531,7 @@ function adminClearanceStart(token, id) {
   if ([ST.PENDING, ST.HELD].indexOf(r['الحالة']) < 0) throw new Error('لا يمكن تحويل طلب حالته «' + r['الحالة'] + '» للمخالصة.');
   const s = clrState_(r);
   if (s && s !== CLR.NONE) throw new Error('الطلب في مسار المخالصة مسبقاً (' + s + ').');
-  setCells_(TABS.REQ, r._row, { 'المخالصة': CLR.FINANCE });
+  setCells_(TABS.REQ, r, { 'المخالصة': CLR.FINANCE });
   log_(by, 'تحويل للمخالصة', r['رقم الطلب'], r['اسم الدورة']);
   notifyFinance_(r['رقم الطلب'], r['الاسم بالعربي'] || r['الاسم بالإنجليزي'], r['البريد'], r['اسم الدورة']);
   return 'حُوّل الطلب للمخالصة المالية، وأُبلغ المحاسب. لن تُرسل الشهادة للمتدرب إلا بعد توقيعه المخالصة (أو اختيار «لا يحتاج مخالصة»).';
@@ -1453,6 +1568,15 @@ function opsSnap_(res) { return JSON.stringify(res.error ? { error: res.error, a
 /** تحديث لقطة العمليات على الطلب، وتحويله للمخالصة تلقائياً إن كان عليه مبلغ */
 function opsApply_(r, res, by) {
   if (res.off) return false;
+  if (Object.keys(opsCells_(r, res).cells).length < 2) return false; // لا جديد: لا حاجة للقفل
+  const lock = lock_(30000);
+  try {
+    // الفحص الجماعي يستغرق دقائق: يُعاد قراءة الطلب الآن فقد يكون زميل أصدره أو حذفه في الأثناء
+    const now = rows_(TABS.REQ).filter(x => String(x['رقم الطلب']) === String(r['رقم الطلب']))[0];
+    return now && [ST.PENDING, ST.HELD].indexOf(now['الحالة']) >= 0 ? opsWrite_(now, res, by) : false;
+  } finally { lock.releaseLock(); }
+}
+function opsCells_(r, res) {
   // لقطة القراءة لا تُعد «إجراءً» (لا تغيّر «آخر إجراء» الذي يعتمد عليه التذكير)، ولا تُكتب إن لم يتغير شيء
   const strip = x => { const o = Object.assign({}, jsonOr_(x, {}) || {}); delete o.at; return JSON.stringify(o); };
   const cells = { 'آخر إجراء': r['آخر إجراء'] || r['تاريخ الطلب'] || now_() };
@@ -1462,7 +1586,11 @@ function opsApply_(r, res, by) {
   if (!res.error && res.remaining > 0 && [ST.PENDING, ST.HELD].indexOf(r['الحالة']) >= 0 && !clrState_(r) && r['معرّف الدورة'] !== SUP.ID) {
     cells['المخالصة'] = CLR.FINANCE; cells['آخر إجراء'] = now_(); started = true;
   }
-  if (Object.keys(cells).length > 1) setCells_(TABS.REQ, r._row, cells);
+  return { cells: cells, started: started };
+}
+function opsWrite_(r, res, by) {
+  const { cells, started } = opsCells_(r, res);
+  if (Object.keys(cells).length > 1) setCells_(TABS.REQ, r, cells);
   if (started) {
     log_(by || 'النظام', 'تحويل تلقائي للمخالصة (عليه مبلغ في العمليات)', r['رقم الطلب'], r['اسم الدورة'] + ' — المتبقي ' + res.remaining);
     notifyFinance_(r['رقم الطلب'], r['الاسم بالعربي'] || r['الاسم بالإنجليزي'], r['البريد'], r['اسم الدورة'], res);
@@ -1481,7 +1609,7 @@ function opsScan_(by, limit) {
     const res = opsForReq_(open[i]);
     out.checked++;
     if (res.error) out.errors++; else if (res.remaining > 0) out.due++;
-    if (opsApply_(open[i], res, by)) out.started++;
+    try { if (opsApply_(open[i], res, by)) out.started++; } catch (e) { out.errors++; console.error('ops scan: ' + e); }
   }
   if (out.started || out.errors) log_(by || 'النظام', 'فحص المبالغ من مركز العمليات', '', out.checked + ' طلب، عليه مبلغ ' + out.due + '، حُوّل للمخالصة ' + out.started + (out.errors ? '، تعذّر ' + out.errors : ''));
   return out;
@@ -1546,8 +1674,9 @@ function adminClearance(token, id, d) {
   if (d.outcome === 'none') { // مثل متدرب دفع المبلغ كاملاً من البداية
     const old0 = jsonOr_(r['بيانات المخالصة'], {});
     log_(by, 'مخالصة: لا يحتاج', r['رقم الطلب'], r['اسم الدورة']);
-    setCells_(TABS.REQ, r._row, { 'المخالصة': CLR.NONE, 'بيانات المخالصة': JSON.stringify(Object.assign(old0, { outcome: 'none', by: by, at: now_() })) });
-    if (releaseHeld_(r)) return 'سُجّل «لا يحتاج مخالصة»، وأُرسلت الشهادة المعتمدة للمتدرب.';
+    setCells_(TABS.REQ, r, { 'المخالصة': CLR.NONE, 'بيانات المخالصة': JSON.stringify(Object.assign(old0, { outcome: 'none', by: by, at: now_() })) });
+    const rel = releaseHeld_(r);
+    if (rel) return 'سُجّل «لا يحتاج مخالصة»، ' + (rel === 'sent' ? 'وأُرسلت الشهادة المعتمدة للمتدرب.' : 'وصدرت الشهادة المعتمدة.' + MAIL_WARN);
     return 'سُجّل «لا يحتاج مخالصة». تُرسل الشهادة مباشرة عند اعتمادها.';
   }
   const old = jsonOr_(r['بيانات المخالصة'], {});
@@ -1557,7 +1686,7 @@ function adminClearance(token, id, d) {
     by: by, at: now_(),
   });
   if (d.outcome === 'due') {
-    setCells_(TABS.REQ, r._row, { 'المخالصة': CLR.DUE, 'بيانات المخالصة': JSON.stringify(data) });
+    setCells_(TABS.REQ, r, { 'المخالصة': CLR.DUE, 'بيانات المخالصة': JSON.stringify(data) });
     log_(by, 'مخالصة: يوجد مبلغ', r['رقم الطلب'], r['اسم الدورة']);
     return 'سُجّل «يوجد مبلغ مستحق». بعد التواصل مع المتدرب والسداد اختاري «تم السداد» لإصدار المخالصة للتوقيع.';
   }
@@ -1568,8 +1697,8 @@ function adminClearance(token, id, d) {
   data.issuedAt = now_();
   const log = jsonOr_(r['سجل التوقيع'], []);
   log.push({ e: 'created', at: now_(), by: by });
-  setCells_(TABS.REQ, r._row, { 'المخالصة': CLR.SIGN, 'بيانات المخالصة': JSON.stringify(data), 'سجل التوقيع': JSON.stringify(log) });
-  sendMail_({
+  setCells_(TABS.REQ, r, { 'المخالصة': CLR.SIGN, 'بيانات المخالصة': JSON.stringify(data), 'سجل التوقيع': JSON.stringify(log) });
+  const warn = mailOr_({
     to: r['البريد'],
     subject: 'المخالصة المالية جاهزة للتوقيع | ' + data.program,
     htmlBody: shell_('مخالصتك جاهزة للتوقيع',
@@ -1578,10 +1707,10 @@ function adminClearance(token, id, d) {
       '<p><a href="' + appUrl_() + '" style="display:inline-block;background:' + CONFIG.COLOR_PRIMARY + ';color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px">مراجعة المخالصة وتوقيعها</a></p>' +
       '<p style="color:#666;font-size:13px">ادخل ببريدك هذا، ثم افتح «شهاداتي» واضغط «مراجعة وتوقيع المخالصة». تُرسل الشهادة إليك تلقائياً بعد التوقيع واعتمادها.</p>'),
   });
-  log.push({ e: 'sent', at: now_(), to: r['البريد'] });
+  if (!warn) log.push({ e: 'sent', at: now_(), to: r['البريد'] });
   log_(by, d.outcome === 'paid' ? 'مخالصة: تم السداد' : 'مخالصة: لا يوجد مبلغ', r['رقم الطلب'], data.docId);
-  setCells_(TABS.REQ, r._row, { 'سجل التوقيع': JSON.stringify(log) });
-  return 'أُصدرت المخالصة (' + data.docId + ') وأُرسلت للمتدرب لتوقيعها.';
+  setCells_(TABS.REQ, r, { 'سجل التوقيع': JSON.stringify(log) });
+  return 'أُصدرت المخالصة (' + data.docId + ')' + (warn ? '.' + warn + ' يمكن إعادة إرسال الرابط من الطلب.' : ' وأُرسلت للمتدرب لتوقيعها.');
 }
 /** إعادة إرسال رابط التوقيع */
 function adminClearanceResend(token, id) {
@@ -1607,7 +1736,7 @@ function clearanceView(token, id) {
   if ([CLR.SIGN, CLR.SIGNED].indexOf(r['المخالصة']) < 0) throw new Error('المخالصة غير جاهزة بعد.');
   if (r['المخالصة'] === CLR.SIGN) {
     const log = jsonOr_(r['سجل التوقيع'], []);
-    if (!log.some(x => x.e === 'viewed')) { log.push({ e: 'viewed', at: now_() }); setCells_(TABS.REQ, r._row, { 'سجل التوقيع': JSON.stringify(log) }); }
+    if (!log.some(x => x.e === 'viewed')) { log.push({ e: 'viewed', at: now_() }); setCells_(TABS.REQ, r, { 'سجل التوقيع': JSON.stringify(log) }); }
   }
   return Object.assign(clearanceData_(r), { status: r['المخالصة'], text: CLEARANCE_TEXT, signedAt: r['تاريخ التوقيع'] || '' });
 }
@@ -1615,7 +1744,7 @@ function clearanceView(token, id) {
 function clearanceSign(token, id, d) {
   const email = who_(token);
   d = d || {};
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  const lock = lock_(30000);
   try {
     const r = myReq_(token, id);
     if (r['المخالصة'] !== CLR.SIGN) throw new Error(r['المخالصة'] === CLR.SIGNED ? 'المخالصة موقّعة مسبقاً.' : 'المخالصة غير جاهزة للتوقيع.');
@@ -1635,7 +1764,7 @@ function clearanceSign(token, id, d) {
       throw new Error('تعذّر حفظ المخالصة الآن بسبب خلل فني لدينا، ولم يُحفظ توقيعك. أبلغنا الفريق، ويُرجى المحاولة لاحقاً.');
     }
     const file = DriveApp.getFolderById(clearanceFolder_()).createFile(pdf);
-    setCells_(TABS.REQ, r._row, { 'المخالصة': CLR.SIGNED, 'ملف المخالصة': file.getId(), 'تاريخ التوقيع': signedAt, 'سجل التوقيع': JSON.stringify(log) });
+    setCells_(TABS.REQ, r, { 'المخالصة': CLR.SIGNED, 'ملف المخالصة': file.getId(), 'تاريخ التوقيع': signedAt, 'سجل التوقيع': JSON.stringify(log) });
     const copy = pdf.copyBlob().setName(pdf.getName());
     try {
       sendMail_({ to: email, subject: 'نسخة من مخالصتك المالية الموقّعة | ' + data.program, attachments: [copy],
@@ -1847,7 +1976,7 @@ const ACTIONS = {
   submitRequest: b => submitRequest(b.token, b.data),
   downloadMyCert: b => downloadMyCert(b.token, b.certNo),
   // دخول الإدارة
-  adminLogin: b => adminLogin(b.email, b.password),
+  adminLogin: b => adminLogin(b.email, b.password, b.device),
   adminResetRequest: b => adminResetRequest(b.email),
   adminSetPassword: b => adminSetPassword(b.reset, b.password),
   adminLogout: b => adminLogout(b.token),
@@ -1858,6 +1987,7 @@ const ACTIONS = {
   adminReserveNumber: b => adminReserveNumber(b.token, b.id),
   adminApprove: b => adminApprove(b.token, b.data),
   adminReject: b => adminReject(b.token, b.id, b.reason),
+  adminResendCert: b => adminResendCert(b.token, b.id),
   adminRevoke: b => adminRevoke(b.token, b.id, b.reason),
   adminImportPreview: b => adminImportPreview(b.token, b.url, b.from),
   adminClearance: b => adminClearance(b.token, b.id, b.data),
@@ -1890,6 +2020,10 @@ const ACTIONS = {
   adminImport: b => adminImport(b.token, b.url, b.from),
 };
 
+/** إجراءات تقرأ الطلب ثم تكتبه: تُنفَّذ كاملة تحت القفل، فلا تتداخل مع إجراء زميل على الطلب نفسه أو مع الحذف */
+const LOCKED_ = ['adminApprove', 'adminReject', 'adminRevoke', 'adminResendCert', 'adminClearance', 'adminClearanceStart', 'adminSupSend',
+  'adminHold', 'adminUnhold', 'adminNameChangeReject', 'adminSupTitleDelete', 'clearanceView'];
+
 function json_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -1897,7 +2031,7 @@ function json_(o) {
 /** الإعداد التلقائي: أول طلب بعد النشر ينشئ الشيت والمجلدات إن لم تكن موجودة */
 function ensureSetup_() {
   if (PropertiesService.getScriptProperties().getProperty('SHEET_ID')) return;
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  const lock = lock_(30000);
   try { if (!PropertiesService.getScriptProperties().getProperty('SHEET_ID')) setup(); }
   finally { lock.releaseLock(); }
 }
@@ -1912,12 +2046,14 @@ function doPost(e) {
   catch (err) { return json_({ ok: false, error: 'طلب غير صالح.' }); }
   const fn = Object.prototype.hasOwnProperty.call(ACTIONS, body.action) ? ACTIONS[body.action] : null;
   if (!fn) return json_({ ok: false, error: 'إجراء غير معروف.' });
+  let lock = null;
   try {
+    if (LOCKED_.indexOf(body.action) >= 0) lock = lock_(30000);
     return json_({ ok: true, data: fn(body) });
   } catch (err) {
     console.error(body.action + ': ' + (err && err.stack || err));
     return json_({ ok: false, error: String(err && err.message || err) });
-  }
+  } finally { if (lock) lock.releaseLock(); }
 }
 
 /** GET يرجع حالة فقط (للتأكد أن النشر يعمل) */

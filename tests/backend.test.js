@@ -1016,4 +1016,94 @@ test('مركز العمليات: عليه مبلغ ← شارة + مخالصة �
   assert.match(env.api('adminOpsStatus', { token: ta }).data.error, /غير مطابق/);
 });
 
+/* ---------- إصلاحات 2026-12-22: الأرقام، التزامن، البريد، الأقفال ---------- */
+const apply = (env, email, over) => { const r = env.api('submitRequest', { token: login(env, email), data: form(over) }); assert.strictEqual(r.ok, true, r.error); return r.data.id; };
+const approve = (env, ta, id) => {
+  const n = env.api('adminReserveNumber', { token: ta, id }).data.certNo;
+  return { n, r: env.api('adminApprove', { token: ta, data: { id, certNo: n, start: '2026-12-01', end: '2026-12-10', pdf: PDF } }) };
+};
+const statusOf = (env, ta, id) => env.api('adminList', { token: ta }).data.filter(x => x.id === id)[0];
+
+test('رقم الشهادة لا يُعاد استخدامه بعد الحذف، حتى لو حُذف قبل هذا الإصلاح أو مُسح تبويب «المحذوفة»', () => {
+  const env = fresh(), ta = adminLogin(env, ADMIN);
+  const a = apply(env, 'a@x.com'), b = apply(env, 'b@x.com'), c = apply(env, 'c@x.com');
+  const first = approve(env, ta, a).n;
+  env.api('adminDelete', { token: ta, ids: [a] });
+  Object.keys(env.props).filter(k => k.startsWith('CERT_SEQ')).forEach(k => delete env.props[k]); // حذف قديم: لا عدّاد محفوظ
+  const second = approve(env, ta, b).n;
+  assert.notStrictEqual(second, first);
+  assert.strictEqual(env.api('verify', { certNo: first }).data.status, 'notfound');
+  env.api('adminDelete', { token: ta, ids: [b] }); env.sheet('المحذوفة').data.splice(1);
+  assert.ok(approve(env, ta, c).n > second);
+});
+
+test('حذف طلب أثناء اعتماد آخر لا يكتب على متدرب مختلف، والمحذوف نفسه يعطي رسالة واضحة', () => {
+  const env = fresh(), ta = adminLogin(env, ADMIN);
+  const ids = ['a@x.com', 'b@x.com', 'c@x.com'].map(e => apply(env, e));
+  const orig = env.ctx.DriveApp.getFolderById;
+  const during = victim => { let once = true; env.ctx.DriveApp.getFolderById = id => { const f = orig(id); return Object.assign({}, f, { createFile(x) {
+    if (once) { once = false; const sh = env.sheet('الطلبات'); sh.deleteRow(sh.data.findIndex(r => r.includes(victim)) + 1); } return f.createFile(x); } }); }; };
+  during(ids[0]);
+  assert.strictEqual(approve(env, ta, ids[1]).r.ok, true);
+  assert.strictEqual(statusOf(env, ta, ids[1]).status, 'صادرة');
+  assert.strictEqual(statusOf(env, ta, ids[2]).status, 'بانتظار المراجعة');
+  during(ids[2]);
+  assert.match(approve(env, ta, ids[2]).r.error, /غير موجود/);
+  assert.strictEqual(env.locks.held, 0, 'locks released');
+});
+
+test('النظام مشغول: رسالة واضحة بلا أي تغيير، وفتح الطلب يبقى متاحاً', () => {
+  let busy = false; const env = fresh({ lockBusy: () => busy }), ta = adminLogin(env, ADMIN), a = apply(env, 'a@x.com');
+  busy = true;
+  assert.match(env.api('adminReject', { token: ta, id: a, reason: 'x' }).error, /مشغول/);
+  assert.strictEqual(env.api('adminGet', { token: ta, id: a }).ok, true);
+  busy = false;
+  assert.strictEqual(statusOf(env, ta, a).status, 'بانتظار المراجعة');
+  assert.strictEqual(env.locks.held, 0);
+});
+
+test('تعذّر إيميل الشهادة: تصدر مع تنبيه، ثم تُرسل بالزر أو تلقائياً مرة واحدة فقط', () => {
+  const env = fresh(), ta = adminLogin(env, ADMIN), a = apply(env, 'a@x.com'), b = apply(env, 'b@x.com');
+  const send = env.ctx.MailApp.sendEmail, down = () => { env.ctx.MailApp.sendEmail = () => { throw new Error('quota'); }; };
+  down();
+  const x = approve(env, ta, a); approve(env, ta, b);
+  assert.strictEqual(x.r.ok, true); assert.match(x.r.data, /تعذّر إرسال الإيميل/);
+  assert.strictEqual(statusOf(env, ta, a).mailFailed, true);
+  assert.strictEqual(env.api('adminResendCert', { token: ta, id: a }).ok, false);
+  env.ctx.MailApp.sendEmail = send;
+  assert.strictEqual(env.api('adminResendCert', { token: login(env, 'z@x.com'), id: a }).ok, false, 'للفريق فقط');
+  const certMails = e => env.mails.filter(m => m.to === e && /جاهزة/.test(m.subject) && m.attachments).length;
+  assert.strictEqual(env.api('adminResendCert', { token: ta, id: a }).ok, true);
+  env.ctx.sendReminders(); env.ctx.sendReminders();
+  assert.strictEqual(certMails('a@x.com'), 1); assert.strictEqual(certMails('b@x.com'), 1);
+  assert.strictEqual(statusOf(env, ta, b).mailFailed, false);
+  // الرفض يُحفظ ويُنبَّه أن الإيميل لم يصل
+  const c = apply(env, 'c@x.com'); down();
+  assert.match(env.api('adminReject', { token: ta, id: c, reason: 'x' }).data, /تعذّر إرسال الإيميل/);
+});
+
+test('رموز الدخول: سقف كل ساعة للعناوين الجديدة، ومن لديه طلب لا يتأثر، وحصة الشهادات محفوظة', () => {
+  const env = fresh(); apply(env, 'old@x.com');
+  let last; for (let i = 0; i < 200; i++) last = env.api('requestCode', { email: 'v' + i + '@x.com' });
+  assert.match(last.error, /ضغط/);
+  assert.ok(env.mails.filter(m => /^v\d+@/.test(m.to)).length <= 150);
+  assert.strictEqual(env.api('requestCode', { email: 'old@x.com' }).ok, true);
+  env.ctx.MailApp.getRemainingDailyQuota = () => 50;
+  assert.match(env.api('requestCode', { email: 'old@x.com' }).error, /ضغط/);
+});
+
+test('غريب لا يقفل دخول عضو الفريق من جهازه المعروف، والجهاز لا يغني عن كلمة المرور', () => {
+  const env = fresh(); adminLogin(env, ADMIN);
+  const ok = { email: ADMIN, password: 'Sulukera2026x' };
+  const device = env.api('adminLogin', ok).data.device;
+  for (let i = 0; i < 6; i++) env.api('adminLogin', { email: ADMIN, password: 'bad' });
+  assert.match(env.api('adminLogin', ok).error, /15 دقيقة/);
+  assert.strictEqual(env.api('adminLogin', Object.assign({ device }, ok)).ok, true);
+  assert.strictEqual(env.api('adminLogin', { email: ADMIN, password: 'bad', device }).ok, false);
+  assert.strictEqual(env.api('adminList', { token: device }).ok, false);
+  assert.match(env.api('adminLogin', Object.assign({}, ok, { device: device.slice(0, -2) + 'xx' })).error, /15 دقيقة/);
+  for (let i = 0; i < 5; i++) env.api('adminLogin', { email: ADMIN, password: 'bad', device });
+  assert.match(env.api('adminLogin', Object.assign({ device }, ok)).error, /15 دقيقة/);
+});
+
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));
