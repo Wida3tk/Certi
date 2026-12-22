@@ -292,7 +292,7 @@ function courses_() {
       // أسماء بديلة (كما في الفورم القديم) للمطابقة عند الاستيراد، ونسخ القالب (مثل اختلاف المدرب) — الافتراضي مجلد بنفس المعرّف
       aliases: (Array.isArray(c.aliases) ? c.aliases : []).map(String),
       // مطابقة الدورة ببرنامجها في مركز العمليات (لاقتراح تاريخ البدء)
-      ops: c.ops && c.ops.program ? { program: String(c.ops.program), track: String(c.ops.track || '') } : null, opsMaybe: (Array.isArray(c.opsMaybe) ? c.opsMaybe : []).map(String),
+      ops: c.ops && c.ops.program ? { program: String(c.ops.program), track: String(c.ops.track || '') } : null, opsNames: (Array.isArray(c.opsNames) ? c.opsNames : []).map(String),
       clearance: c.clearance === true, projectQuestion: c.projectQuestion === true, // سؤال «هل تم إتمام المشروع؟» (المستشار والخبير)
       // تصنيف ما يراه المتدرب: short (الدورات القصيرة) | aba (تحليل السلوك التطبيقي) | obm (إدارة السلوك التنظيمي)، و label اسم مختصر داخل التصنيف
       category: ['aba', 'obm'].indexOf(c.category) >= 0 ? c.category : 'short', label: String(c.label || c.nameAr),
@@ -1574,13 +1574,13 @@ function opsLookup_(emails, phones) {
 function opsStart_(r, ops) {
   const c = courseById_(r['معرّف الدورة']);
   if (!c || !ops || ops.error || !ops.orders) return null;
-  const norm = x => normAr_(String(x || '').replace(/تعلم ذاتي/g, '')), names = [c.nameAr].concat(c.aliases).map(norm).filter(Boolean);
+  const norm = x => normAr_(String(x || '').replace(/تعلم ذاتي/g, '')), names = [c.nameAr].concat(c.aliases, c.opsNames).map(norm).filter(Boolean);
   const kind = o => {
     const t = norm(o.track);
     if (c.ops) return norm(o.prog) !== norm(c.ops.program) ? '' : t === norm(c.ops.track) ? 'sure' : !t || t === norm('غير محدد') ? 'maybe' : '';
     if (!t) return '';
     // طلب واحد في العمليات قد يضم عدة دورات في خانة المسار: يُعرض كاحتمال
-    return names.indexOf(t) >= 0 ? 'sure' : names.some(n => t.indexOf(n) >= 0) || c.opsMaybe.some(m => norm(m) === t) ? 'maybe' : '';
+    return names.indexOf(t) >= 0 ? 'sure' : names.some(n => t.indexOf(n) >= 0) ? 'maybe' : '';
   };
   const reqDate = String(r['تاريخ الطلب']).slice(0, 10);
   let hit = ops.orders.filter(o => o.start && !o.withdrawn && o.start <= reqDate).map(o => ({ date: o.start, by: o.startBy, program: o.program, no: o.no, kind: kind(o) })).filter(o => o.kind);
@@ -1653,7 +1653,7 @@ function opsCert_(r) {
   const c = courseById_(r['معرّف الدورة']), ops = c && c.ops;
   return { certNo: r['رقم الشهادة'], emails: [r['البريد'], r['البريد في المنصة']].map(cleanEmail_).filter(isEmail_),
     phones: [String(r['الجوال'] || '').replace(/\D/g, '')].filter(String), course: r['اسم الدورة'], program: ops ? ops.program : '', track: ops ? ops.track : '',
-    names: ops ? [] : [r['اسم الدورة']].concat(c ? [c.nameAr].concat(c.aliases) : []), issuedAt: String(r['تاريخ الإصدار']).slice(0, 10) };
+    names: ops ? [] : [r['اسم الدورة']].concat(c ? [c.nameAr].concat(c.aliases, c.opsNames) : []), issuedAt: String(r['تاريخ الإصدار']).slice(0, 10) };
 }
 const opsCertOk_ = r => r['الحالة'] === ST.ISSUED && !!r['رقم الشهادة'] && r['معرّف الدورة'] !== SUP.ID;
 function opsCertsSend_(payload) {

@@ -1112,6 +1112,7 @@ test('تاريخ البدء المقترح من مركز العمليات: مؤ�
   let orders = [];
   const env = fresh({ ops: () => ({ code: 200, body: { found: !!orders.length, remaining: 0, orders } }), coursesJson: JSON.stringify([
     { id: 'abat', nameAr: 'شهادة أخصائي ABAT', name: 'ABAT', type: 'short', minDays: 10, active: true, ops: { program: A, track: 'ABAT' } },
+    { id: 'act', nameAr: 'فنيات ACT', name: 'ACT', type: 'short', active: true, opsNames: ['برنامج الكفاءة (ACT)', 'ACT'] },
     { id: 'eth', nameAr: 'التعامل مع المعضلات الأخلاقية - تعلم ذاتي', name: 'Ethics', type: 'short', active: true }]) });
   env.props.OPS_TOKEN = 't'; const ta = adminLogin(env, ADMIN); let n = 0;
   const sug = (courseId, list) => { orders = list; const id = apply(env, 'u' + (++n) + '@x.com', { courseId, platformEmail: 'u' + n + '@x.com' }); const g = env.api('adminGet', { token: ta, id }).data;
@@ -1125,6 +1126,7 @@ test('تاريخ البدء المقترح من مركز العمليات: مؤ�
   assert.strictEqual(sug('abat', [o('ABAT', day(40), { withdrawn: true })]), null);
   assert.strictEqual(sug('abat', [o('ABAT', day(-9))]), null, 'بعد تاريخ الطلب');
   assert.strictEqual(sug('abat', [o('ABAT', '')]), null);
+  assert.strictEqual(sug('act', [o('برنامج الكفاءة (ACT)', day(8), { program: 'التعليم المستمر' })]).sure, true);
   assert.strictEqual(sug('eth', [o('التعامل مع المعضلات الأخلاقية', day(8), { program: 'التعليم المستمر' })]).sure, true);
   assert.strictEqual(sug('eth', [o('1. التعامل مع المعضلات الأخلاقية 2. دورة أخرى', day(8), { program: 'التعليم المستمر' })]).sure, false);
 });
