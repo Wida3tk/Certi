@@ -115,6 +115,7 @@ function renderList() {
       (r.due > 0 && [ST.PENDING, ST.HELD].indexOf(r.status) >= 0 ? '<div><span class="pill p-due" title="من مركز العمليات">💰 عليه مبلغ: ' + sar(r.due) + '</span></div>' : '') +
       (r.clearance ? '<div class="hint">المخالصة: ' + esc(r.clearance) + '</div>' : '') +
       (r.nameChange === NC.PAY ? '<div class="hint">✏️ تعديل الاسم: ' + esc(r.nameChange) + '</div>' : '') +
+      (r.startSug && r.startSug.sure && r.status === ST.PENDING ? '<div class="hint">📅 البدء المقترح: <span dir="ltr">' + usDate(r.startSug.options[0].date) + '</span></div>' : '') +
       (r.mailFailed ? '<div class="hint" style="color:var(--err)">⚠️ لم يصل إيميل الشهادة</div>' : '') +
       (r.hold && r.status === ST.PENDING ? '<div class="hint" style="color:var(--warn)">⏸ تنتظر بيانات من المتدرب</div>' : '') +
       (isLate(r) ? '<div class="hint" style="color:var(--err)">⏰ بلا إجراء منذ ' + r.waitDays + ' أيام عمل</div>' : '') +
@@ -189,6 +190,18 @@ function opsCard(r) {
       '</td><td><b' + (x.remaining > 0 ? ' style="color:var(--err)"' : '') + '>' + sar(x.remaining) + '</b></td><td>' + (x.withdrawn ? 'منسحب' : x.overdue ? '<span style="color:var(--err)">' + x.overdue + ' متأخر (' + sar(x.overdueAmount) + ')</span>' :
       x.nextDate ? '<span class="hint">القادم ' + esc(x.nextDate) + '</span>' : '—') + '</td></tr>').join('') + '</table></div></div>';
 }
+/** تاريخ البدء المقترح من مركز العمليات: يُعبّأ وحده إن كانت المطابقة مؤكدة والخانة فارغة، وإلا يظهر كخيار */
+const sugWhy = o => (o.by === 'cohort' ? 'بدء الدفعة' : 'تفعيل البرنامج') + ' «' + o.program + '»';
+function renderSug(r) {
+  const box = $('dSug'), s = !r.start && r.startSug;
+  box.classList.toggle('hide', !s || s.sure); box.innerHTML = '';
+  if (!s) return;
+  const use = o => { $('dStart').value = o.date; setSrc('dStartSrc', 'مقترح من مركز العمليات: ' + sugWhy(o) + '. راجعيه قبل الاعتماد'); $('dStart').dispatchEvent(new Event('input')); };
+  if (s.sure) { if (!$('dStart').value) use(s.options[0]); return; }
+  box.innerHTML = '<span class="hint">تواريخ محتملة من مركز العمليات (المطابقة غير مؤكدة، اختاري إن كان صحيحاً):</span>' +
+    s.options.map((o, i) => '<button type="button" class="ghost" data-i="' + i + '"><span dir="ltr">' + usDate(o.date) + '</span> — ' + esc(sugWhy(o)) + '</button>').join('');
+  box.querySelectorAll('button').forEach(b => b.onclick = () => use(s.options[+b.dataset.i]));
+}
 /** قراءة حيّة من مركز العمليات عند فتح طلب مفتوح (الخادم يحوّله للمخالصة إن ظهر عليه مبلغ) */
 async function refreshOps(r) {
   if ([ST.PENDING, ST.HELD].indexOf(r.status) < 0 || r.sup || /^(SUP|DIR)-/.test(r.id)) return;
@@ -198,6 +211,7 @@ async function refreshOps(r) {
     const i = ALL.findIndex(x => x.id === r.id); if (i >= 0) ALL[i] = Object.assign({}, ALL[i], g, { ops: g.ops && !g.ops.off ? g.ops : ALL[i].ops });
     if (g.clearance !== CUR.clearance) { await openReq(r.id); msg($('dMsg'), 'عليه مبلغ في مركز العمليات، فحُوّل الطلب للمخالصة المالية تلقائياً وأُبلغ المحاسب.', 'info'); return; }
     CUR.ops = g.ops; CUR.due = g.due;
+    CUR.startSug = g.startSug; renderSug(CUR);
     if ($('dOps')) $('dOps').innerHTML = opsCard(CUR);
   } catch (e) { }
 }
@@ -316,6 +330,7 @@ async function openReq(id) {
     // التواريخ: البدء يُدخل يدوياً بعد التحقق من المنصة، والانتهاء افتراضياً تاريخ تقديم الطلب
     if (r.start) { $('dStart').value = r.start; setSrc('dStartSrc', 'محفوظ عند الإصدار السابق'); }
     else { $('dStart').value = ''; setSrc('dStartSrc', 'أدخليه بعد التحقق من المنصة', true); }
+    renderSug(r);
     if (r.end) { $('dEnd').value = r.end; setSrc('dEndSrc', 'محفوظ عند الإصدار السابق'); }
     else { $('dEnd').value = r.date; setSrc('dEndSrc', 'افتراضياً: تاريخ تقديم الطلب'); }
     const row = (k, v, ltr) => v ? '<div><span class="hint">' + k + ':</span> ' + (ltr ? '<span dir="ltr">' + esc(v) + '</span>' : esc(v)) + '</div>' : '';

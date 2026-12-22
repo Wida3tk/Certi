@@ -1106,4 +1106,27 @@ test('غريب لا يقفل دخول عضو الفريق من جهازه الم
   assert.match(env.api('adminLogin', Object.assign({ device }, ok)).error, /15 دقيقة/);
 });
 
+test('تاريخ البدء المقترح من مركز العمليات: مؤكد يُقترح، وغير المؤكد خيارات، ولا يُصدر شيء تلقائياً', () => {
+  const A = 'تحليل السلوك التطبيقي', day = n => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+  const o = (track, startDate, x) => Object.assign({ orderNumber: 'N' + startDate, program: A, track, startDate, startBasis: 'activation', total: 100, paid: 100, remaining: 0 }, x);
+  let orders = [];
+  const env = fresh({ ops: () => ({ code: 200, body: { found: !!orders.length, remaining: 0, orders } }), coursesJson: JSON.stringify([
+    { id: 'abat', nameAr: 'شهادة أخصائي ABAT', name: 'ABAT', type: 'short', minDays: 10, active: true, ops: { program: A, track: 'ABAT' } },
+    { id: 'eth', nameAr: 'التعامل مع المعضلات الأخلاقية - تعلم ذاتي', name: 'Ethics', type: 'short', active: true }]) });
+  env.props.OPS_TOKEN = 't'; const ta = adminLogin(env, ADMIN); let n = 0;
+  const sug = (courseId, list) => { orders = list; const id = apply(env, 'u' + (++n) + '@x.com', { courseId, platformEmail: 'u' + n + '@x.com' }); const g = env.api('adminGet', { token: ta, id }).data;
+    assert.strictEqual(g.start, ''); assert.strictEqual(g.status, 'بانتظار المراجعة');
+    assert.deepStrictEqual(statusOf(env, ta, id).startSug, g.startSug, 'القائمة تعرض نفس الاقتراح'); return g.startSug; };
+  let s = sug('abat', [o('ABAT', day(40)), o('QBA', day(5))]);
+  assert.strictEqual(s.sure, true); assert.strictEqual(s.options.length, 1); assert.strictEqual(s.options[0].date, day(40));
+  s = sug('abat', [o('ABAT', day(40)), o('ABAT', day(20))]); assert.strictEqual(s.sure, false); assert.strictEqual(s.options.length, 2);
+  s = sug('abat', [o('غير محدد', day(40))]); assert.strictEqual(s.sure, false); assert.strictEqual(s.options.length, 1);
+  assert.strictEqual(sug('abat', [o('QASP-S', day(40))]), null);
+  assert.strictEqual(sug('abat', [o('ABAT', day(40), { withdrawn: true })]), null);
+  assert.strictEqual(sug('abat', [o('ABAT', day(-9))]), null, 'بعد تاريخ الطلب');
+  assert.strictEqual(sug('abat', [o('ABAT', '')]), null);
+  assert.strictEqual(sug('eth', [o('التعامل مع المعضلات الأخلاقية', day(8), { program: 'التعليم المستمر' })]).sure, true);
+  assert.strictEqual(sug('eth', [o('1. التعامل مع المعضلات الأخلاقية 2. دورة أخرى', day(8), { program: 'التعليم المستمر' })]).sure, false);
+});
+
 console.log('\n' + passed + ' اختبار ناجح' + (process.exitCode ? ' — يوجد فشل' : ''));

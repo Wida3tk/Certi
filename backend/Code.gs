@@ -290,6 +290,8 @@ function courses_() {
       type: c.type === 'long' ? 'long' : 'short', minDays: Number(c.minDays) || 0, active: c.active === true,
       // أسماء بديلة (كما في الفورم القديم) للمطابقة عند الاستيراد، ونسخ القالب (مثل اختلاف المدرب) — الافتراضي مجلد بنفس المعرّف
       aliases: (Array.isArray(c.aliases) ? c.aliases : []).map(String),
+      // مطابقة الدورة ببرنامجها في مركز العمليات (لاقتراح تاريخ البدء)
+      ops: c.ops && c.ops.program ? { program: String(c.ops.program), track: String(c.ops.track || '') } : null, opsMaybe: (Array.isArray(c.opsMaybe) ? c.opsMaybe : []).map(String),
       clearance: c.clearance === true, projectQuestion: c.projectQuestion === true, // سؤال «هل تم إتمام المشروع؟» (المستشار والخبير)
       // تصنيف ما يراه المتدرب: short (الدورات القصيرة) | aba (تحليل السلوك التطبيقي) | obm (إدارة السلوك التنظيمي)، و label اسم مختصر داخل التصنيف
       category: ['aba', 'obm'].indexOf(c.category) >= 0 ? c.category : 'short', label: String(c.label || c.nameAr),
@@ -654,7 +656,7 @@ function verifyCert(certNo) {
 
 /* ===================== لوحة المراجعة ===================== */
 function reqView_(r) {
-  const c = courseById_(r['معرّف الدورة']);
+  const c = courseById_(r['معرّف الدورة']), open = [ST.PENDING, ST.HELD].indexOf(r['الحالة']) >= 0;
   return {
     id: r['رقم الطلب'], nameEn: r['الاسم بالإنجليزي'], nameAr: r['الاسم بالعربي'], email: r['البريد'],
     platformEmail: r['البريد في المنصة'], city: r['المدينة'],
@@ -671,8 +673,8 @@ function reqView_(r) {
     hold: r['بانتظار بيانات'] || '', holdAt: r['تاريخ التعليق'] || '', project: r['المشروع'] || '', lastAction: String(r['آخر إجراء'] || r['تاريخ الطلب'] || ''),
     waitDays: workDays_(ymd_(r['آخر إجراء'] || r['تاريخ الطلب']), ymd_(Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd'))) || 0,
     canStartClr: (!clrState_(r) || clrState_(r) === CLR.NONE) && [ST.PENDING, ST.HELD].indexOf(r['الحالة']) >= 0,
-    due: Number(r['المبلغ المستحق']) || 0,
-    ops: [ST.PENDING, ST.HELD].indexOf(r['الحالة']) >= 0 ? jsonOr_(r['العمليات'], null) : null,
+    due: Number(r['المبلغ المستحق']) || 0, startSug: open && !r['تاريخ البدء'] ? opsStart_(r, jsonOr_(r['العمليات'], null)) : null,
+    ops: open ? jsonOr_(r['العمليات'], null) : null,
   };
 }
 function adminList(token) {
@@ -692,7 +694,7 @@ function adminGet(token, id) {
     }
   }
   if (!ops || ops.off) ops = jsonOr_(r['العمليات'], null) || (ops && ops.off ? ops : null);
-  return Object.assign(reqView_(r), { ops: ops });
+  return Object.assign(reqView_(r), { ops: ops }, r['تاريخ البدء'] || !ops || ops.off ? {} : { startSug: opsStart_(r, ops) });
 }
 
 /** رقم الشهادة يُحجز قبل التوليد حتى يُطبع على الشهادة ورمز QR — LockService يمنع التكرار */
@@ -1556,12 +1558,32 @@ function opsLookup_(emails, phones) {
     const code = r.getResponseCode(), body = jsonOr_(r.getContentText(), {}) || {};
     if (code !== 200) res = { error: code === 401 || code === 403 ? 'مفتاح الربط غير مطابق في مركز العمليات.' : 'تعذّرت القراءة من مركز العمليات (' + code + ').' };
     else res = { found: !!body.found, remaining: Number(body.remaining) || 0, at: now_(),
-      orders: (body.orders || []).map(o => ({ no: o.orderNumber, program: [o.program, o.track].filter(Boolean).join(' — '), plan: o.paymentPlan, status: o.status,
+      orders: (body.orders || []).map(o => ({ no: o.orderNumber, program: [o.program, o.track].filter(Boolean).join(' — '), prog: o.program || '', track: o.track || '',
+        start: isIsoDate_(o.startDate) ? o.startDate : '', startBy: o.startBasis || '', plan: o.paymentPlan, status: o.status,
         total: +o.total || 0, paid: +o.paid || 0, remaining: +o.remaining || 0, withdrawn: !!o.withdrawn,
         overdue: +o.overdueInstallments || 0, overdueAmount: +o.overdueAmount || 0, nextDate: o.nextDueDate || '', nextAmount: +o.nextDueAmount || 0 })) };
   } catch (e) { res = { error: 'تعذّر الاتصال بمركز العمليات.' }; }
   if (!res.error) { try { cache.put(key, JSON.stringify(res), 600); } catch (e) { } }
   return res;
+}
+/** اقتراح تاريخ البدء من مركز العمليات. sure = برنامج مطابق تماماً وتاريخ واحد: يُعبّأ تلقائياً. غير ذلك خيارات تختار منها المراجِعة.
+ * الاعتماد يبقى للفريق دائماً، ولا يُصدر شيء تلقائياً. */
+function opsStart_(r, ops) {
+  const c = courseById_(r['معرّف الدورة']);
+  if (!c || !ops || ops.error || !ops.orders) return null;
+  const norm = x => normAr_(String(x || '').replace(/تعلم ذاتي/g, '')), names = [c.nameAr].concat(c.aliases).map(norm).filter(Boolean);
+  const kind = o => {
+    const t = norm(o.track);
+    if (c.ops) return norm(o.prog) !== norm(c.ops.program) ? '' : t === norm(c.ops.track) ? 'sure' : !t || t === norm('غير محدد') ? 'maybe' : '';
+    if (!t) return '';
+    // طلب واحد في العمليات قد يضم عدة دورات في خانة المسار: يُعرض كاحتمال
+    return names.indexOf(t) >= 0 ? 'sure' : names.some(n => t.indexOf(n) >= 0) || c.opsMaybe.some(m => norm(m) === t) ? 'maybe' : '';
+  };
+  const reqDate = String(r['تاريخ الطلب']).slice(0, 10);
+  let hit = ops.orders.filter(o => o.start && !o.withdrawn && o.start <= reqDate).map(o => ({ date: o.start, by: o.startBy, program: o.program, no: o.no, kind: kind(o) })).filter(o => o.kind);
+  if (hit.some(o => o.kind === 'sure')) hit = hit.filter(o => o.kind === 'sure');
+  hit = hit.filter((o, i) => hit.findIndex(x => x.date === o.date) === i).sort((a, b) => a.date < b.date ? 1 : -1);
+  return hit.length ? { sure: hit.length === 1 && hit[0].kind === 'sure', options: hit.slice(0, 5) } : null;
 }
 function opsForReq_(r) { return opsLookup_([r['البريد'], r['البريد في المنصة']], [r['الجوال']]); }
 function opsSnap_(res) { return JSON.stringify(res.error ? { error: res.error, at: now_() } : res).slice(0, 45000); }

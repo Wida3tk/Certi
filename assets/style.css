@@ -255,3 +255,5 @@ footer img { height: 34px; display: block; }
 .opsbox.owe { border-color: var(--err, #B42318); background: var(--err-bg, #FDECEC); }
 .opsbox table { margin-top: 8px; font-size: 13px; }
 .opsbox td:not(:first-child), .opsbox th { white-space: nowrap; }
+.sug{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-top:8px}
+.sug button{text-align:start;white-space:normal}
