@@ -296,6 +296,8 @@ function courses_() {
       aliases: (Array.isArray(c.aliases) ? c.aliases : []).map(String),
       // مطابقة الدورة ببرنامجها في مركز العمليات (لاقتراح تاريخ البدء)
       ops: c.ops && c.ops.program ? { program: String(c.ops.program), track: String(c.ops.track || '') } : null, opsNames: (Array.isArray(c.opsNames) ? c.opsNames : []).map(String),
+      // دورة بتاريخين ثابتين (دفعة مباشرة واحدة، مثل «فن الإقناع والتأثير» 7–9 سبتمبر 2026): التاريخان مقفلان في اللوحة ويُفرضان عند الاعتماد
+      fixedDates: c.fixedDates && isIsoDate_(c.fixedDates.start) && isIsoDate_(c.fixedDates.end) ? { start: c.fixedDates.start, end: c.fixedDates.end } : null,
       clearance: c.clearance === true, projectQuestion: c.projectQuestion === true, // سؤال «هل تم إتمام المشروع؟» (المستشار والخبير)
       // تصنيف ما يراه المتدرب: short (الدورات القصيرة) | aba (تحليل السلوك التطبيقي) | obm (إدارة السلوك التنظيمي)، و label اسم مختصر داخل التصنيف
       category: ['aba', 'obm'].indexOf(c.category) >= 0 ? c.category : 'short', label: String(c.label || c.nameAr),
@@ -665,7 +667,7 @@ function reqView_(r) {
     id: r['رقم الطلب'], nameEn: r['الاسم بالإنجليزي'], nameAr: r['الاسم بالعربي'], email: r['البريد'],
     platformEmail: r['البريد في المنصة'], city: r['المدينة'],
     phone: r['الجوال'], courseId: String(r['معرّف الدورة']), course: r['اسم الدورة'], courseEn: r['اسم الدورة (EN)'],
-    type: r['نوع البرنامج'], minDays: c ? c.minDays : 0,
+    type: r['نوع البرنامج'], minDays: c ? c.minDays : 0, fixedDates: c ? c.fixedDates : null,
     date: String(r['تاريخ الطلب']).slice(0, 10), status: r['الحالة'],
     start: r['تاريخ البدء'], end: r['تاريخ الإتمام'], certNo: r['رقم الشهادة'], note: r['ملاحظات'],
     approvedBy: r['اعتمدها'], issued: r['تاريخ الإصدار'], group: r['رقم المجموعة'] || '',
@@ -894,6 +896,8 @@ function adminApprove(token, d) {
   if (d.start > d.end) throw new Error('تاريخ البدء بعد تاريخ الإتمام.');
   if (r['معرّف الدورة'] === SUP.ID) throw new Error('شهادات الإشراف تُصدر من تبويب «شهادات الإشراف».');
   const course = courseById_(r['معرّف الدورة']);
+  if (course && course.fixedDates && (d.start !== course.fixedDates.start || d.end !== course.fixedDates.end))
+    throw new Error('تاريخا هذه الدورة ثابتان (' + course.fixedDates.start + ' إلى ' + course.fixedDates.end + '). أعيدي فتح الطلب والتوليد.');
   if (course && course.minDays && daysInclusive_(d.start, d.end) < course.minDays)
     throw new Error('مدة الإتمام ' + daysInclusive_(d.start, d.end) + ' أيام، وهذه الشهادة تشترط ' + course.minDays + ' أيام على الأقل. لا يمكن إصدارها.');
   const tpls = course ? course.templates : [{ dir: String(r['معرّف الدورة']), label: '' }];

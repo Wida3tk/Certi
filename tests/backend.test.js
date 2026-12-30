@@ -163,6 +163,19 @@ test('الإرسال التجريبي يصل للمراجِعة فقط ولا ي
   assert.strictEqual(Object.keys(env.files).filter(k => env.files[k].folder === env.props.CERTS_FOLDER).length, 0);
 });
 
+test('دورة بتاريخين ثابتين (فن الإقناع والتأثير 7–9 سبتمبر): تظهر للوحة، وتاريخ مختلف يُرفض', () => {
+  const env = fresh();
+  const list = JSON.parse(JSON.stringify(env.ctx.courses_())); list.find(c => c.id === 'persuasion-influence').fixedDates = { start: '2026-09-07', end: '2026-09-09' };
+  env.ctx.CacheService.getScriptCache().put('courses', JSON.stringify(list), 600);
+  const t = login(env, 's@x.com');
+  const id = env.api('submitRequest', { token: t, data: form() }).data.id;
+  const ta = adminLogin(env, ADMIN);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(env.api('adminGet', { token: ta, id }).data.fixedDates)), { start: '2026-09-07', end: '2026-09-09' });
+  const num = env.api('adminReserveNumber', { token: ta, id }).data;
+  assert.match(env.api('adminApprove', { token: ta, data: { id, certNo: num.certNo, pdf: PDF, start: '2026-09-07', end: '2026-12-30' } }).error, /ثابتان/);
+  assert.strictEqual(env.api('adminApprove', { token: ta, data: { id, certNo: num.certNo, pdf: PDF, start: '2026-09-07', end: '2026-09-09' } }).ok, true);
+});
+
 test('الاعتماد ← Drive + إيميل بالمرفق + صادرة + شهاداتي + تحميل + تحقق + إلغاء', () => {
   const env = fresh();
   const t = login(env, 's@x.com');

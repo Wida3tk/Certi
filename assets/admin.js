@@ -333,6 +333,13 @@ async function openReq(id) {
     renderSug(r);
     if (r.end) { $('dEnd').value = r.end; setSrc('dEndSrc', 'محفوظ عند الإصدار السابق'); }
     else { $('dEnd').value = r.date; setSrc('dEndSrc', 'افتراضياً: تاريخ تقديم الطلب'); }
+    // دورة بتاريخين ثابتين (كما في قالبها): يُعبّآن ويُقفلان، والخادم يرفض غيرهما
+    const fx = r.fixedDates;
+    ['dStart', 'dEnd'].forEach(i => $(i).readOnly = !!fx);
+    if (fx) {
+      $('dStart').value = fx.start; $('dEnd').value = fx.end; $('dSug').classList.add('hide');
+      setSrc('dStartSrc', 'تاريخ ثابت لهذه الدورة (كما في قالبها)'); setSrc('dEndSrc', 'تاريخ ثابت لهذه الدورة (كما في قالبها)');
+    }
     const row = (k, v, ltr) => v ? '<div><span class="hint">' + k + ':</span> ' + (ltr ? '<span dir="ltr">' + esc(v) + '</span>' : esc(v)) + '</div>' : '';
     $('dInfo').innerHTML = (r.mailFailed ? '<div class="tag none">⚠️ الشهادة صادرة لكن إيميلها لم يُرسل للمتدرب</div>' : '') +
       row('الدورة', r.course) + (r.courseEn ? '<div dir="ltr" class="hint" style="text-align:right">' + esc(r.courseEn) + '</div>' : '') +

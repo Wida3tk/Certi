@@ -111,11 +111,11 @@ const server = http.createServer((req, res) => {
   await page.click('tr.click');
   await page.waitForSelector('#dInfo div');
   assert.match(await page.textContent('#dInfo'), /0501234567/);
-  assert.strictEqual(await page.inputValue('#dStart'), '');
-  assert.match(await page.textContent('#dStartSrc'), /أدخليه/);
-  await page.fill('#dStart', '2026-09-07');
-  assert.match(await page.textContent('#dEndSrc'), /تاريخ تقديم الطلب/);
-  await page.fill('#dEnd', '2026-09-09');
+  // «فن الإقناع والتأثير» بتاريخين ثابتين كما في قالبها: يُعبّآن ويُقفلان
+  assert.strictEqual(await page.inputValue('#dStart'), '2026-09-07');
+  assert.strictEqual(await page.inputValue('#dEnd'), '2026-09-09');
+  assert.ok(await page.$eval('#dStart', e => e.readOnly) && await page.$eval('#dEnd', e => e.readOnly), 'fixed dates locked');
+  assert.match(await page.textContent('#dStartSrc'), /ثابت/);
   await page.fill('#dNameEn', 'Abdulrahman Mohammed Abdullah Al-Qahtani');
   await page.click('#bGen');
   await page.waitForSelector('#prev canvas', { timeout: 60000 });

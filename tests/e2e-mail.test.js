@@ -62,7 +62,7 @@ const server = http.createServer((req, res) => {
   const api = (action, b) => env.api(action, b);
   api('requestCode', { email: 'sara@example.com' });
   const t = api('verifyCode', { email: 'sara@example.com', code: env.cache.get('otp:sara@example.com') }).data.token;
-  const req = api('submitRequest', { token: t, data: { courseId: 'persuasion-influence', nameEn: 'Sara Ahmed', nameAr: 'سارة أحمد الحربي', platformEmail: 'sara@example.com',
+  const req = api('submitRequest', { token: t, data: { courseId: 'vb-mapp', nameEn: 'Sara Ahmed', nameAr: 'سارة أحمد الحربي', platformEmail: 'sara@example.com',
     city: 'الرياض', phone: '0501234567', survey: [5, 4, 5, 3, 5, 4, 5, 5, 4, 5, 9], comment: 'ممتازة' } });
   assert.strictEqual(req.ok, true, req.error);
   await adminLogin(ADMIN);
